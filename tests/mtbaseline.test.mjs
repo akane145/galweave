@@ -8,7 +8,7 @@ import {
   MT_BASELINE_VERSION, MAX_EXAMPLES, EDIT_LABELS, EDIT_ORDER, TAIL_MAX, MIN_LEN_DELTA,
   stripPunct, nfkc, tailTrim, commonPrefixLen, classifyEdit,
   emptyBaseline, recordMt, normalizeBaseline, baselineCount, mtEdits, summarizeEdits, keepRateText,
-} from '../src/mtbaseline.js';
+} from '../src/core/mtbaseline.js';
 
 /** 普通段落 */
 const L = (orig, translation, extra = {}) => ({ isName: false, brackets: false, orig, content: orig, translation, nameTr: orig, done: !!translation, ...extra });

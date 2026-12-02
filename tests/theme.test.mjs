@@ -8,7 +8,7 @@ import {
   defaultFontSettings, mergeFontSettings, colorForMode,
   DENSITY_MODES, normalizeDensity, densityLabel, densityAttr,
   TEXT_AREA_TRANSPARENCY_DEFAULT, normalizeTextAreaTransparency, textAreaAlpha,
-} from '../src/theme.js';
+} from '../src/core/theme.js';
 
 test('normalizeThemeMode: 合法/非法回退', () => {
   assert.equal(normalizeThemeMode('dark'), 'dark');

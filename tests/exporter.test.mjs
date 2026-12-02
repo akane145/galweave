@@ -8,7 +8,7 @@ import {
   exportEntries, stateLabel, countEntries,
   buildBilingualTxt, buildTargetTxt, buildCsvText, buildExportText,
   buildBilingualMarkdown,
-} from '../src/exporter.js';
+} from '../src/core/exporter.js';
 
 /** 普通行；brackets=false 时 transValue === translation */
 const LINE = (content, translation, extra = {}) => ({

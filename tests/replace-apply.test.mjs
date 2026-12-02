@@ -10,10 +10,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildReplacePlan, planReplaceCommit, commitReplaceEntries, replaceTargetField } from '../src/replace-apply.js';
-import { makePara } from '../src/parsers.js';
-import * as model from '../src/model.js';
-import { collectFromParas, emptyTm } from '../src/tm.js';
+import { buildReplacePlan, planReplaceCommit, commitReplaceEntries, replaceTargetField } from '../src/core/replace-apply.js';
+import { makePara } from '../src/core/parsers.js';
+import * as model from '../src/core/model.js';
+import { collectFromParas, emptyTm } from '../src/core/tm.js';
 
 /* ---------------- 测试夹具：真实 model 撤销栈 + 生产提交函数 ---------------- */
 
@@ -320,7 +320,7 @@ test('提交结果与 search.replaceAllInParas 的原地替换一致（下一次
   const plan = buildReplacePlan(viaPlan, '花火', '烟火', 'trans', true);
   runProductionCommit(viaPlan, plan, plan.rows.map(r => r.i));
 
-  const s = await import('../src/search.js');
+  const s = await import('../src/core/search.js');
   s.replaceAllInParas(viaInPlace, '花火', '烟火', 'trans', true);
 
   assert.deepEqual(

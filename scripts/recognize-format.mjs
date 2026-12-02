@@ -9,8 +9,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import { detect, restore, renderReport } from '../src/recognize.js';
-import { canonicalizeProfile, enrichDetectionProfile, restoreProfile } from '../src/universal-parser.js';
+import { detect, restore, renderReport } from '../src/core/recognize.js';
+import { canonicalizeProfile, enrichDetectionProfile, restoreProfile } from '../src/core/universal-parser.js';
 
 function usage() {
   console.log(`Usage:

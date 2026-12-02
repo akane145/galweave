@@ -10,7 +10,7 @@ import {
   snapshotId, snapshotTimeLabel, snapshotDirName, snapshotRelPath,
   buildSnapshot, parseSnapshot, snapshotStats,
   diffSnapshot, patchFromSnapshot, planPrune, parseIdToTime, listFromDirEntries,
-} from '../src/history.js';
+} from '../src/core/history.js';
 
 /** 普通行 */
 const L = (orig, translation, extra = {}) => ({ isName: false, brackets: false, orig, content: orig, translation, nameTr: orig, ...extra });

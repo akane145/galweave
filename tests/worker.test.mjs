@@ -3,10 +3,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { debounce, throttle } from '../src/debounce.js';
-import { handleMessage } from '../src/workers/search.worker.js';
-import { handleMessage as recogHandle } from '../src/workers/recognize.worker.js';
-import { replaceAllInParasDeltas } from '../src/search-remote.js';
+import { debounce, throttle } from '../src/core/debounce.js';
+import { handleMessage } from '../src/core/workers/search.worker.js';
+import { handleMessage as recogHandle } from '../src/core/workers/recognize.worker.js';
+import { replaceAllInParasDeltas } from '../src/core/search-remote.js';
 
 /* ---------------- debounce / throttle ---------------- */
 
@@ -130,7 +130,7 @@ test('replaceAllInParasDeltas: 全替换等价于原地替换的 translation,且
   const parasA = [{ content: 'a', translation: '魔法少女', nameTr: '', isName: false, id: '0' }];
   const parasB = [{ content: 'a', translation: '魔法少女', nameTr: '', isName: false, id: '0' }];
   const r = replaceAllInParasDeltas(parasA, '魔', 'm', 'trans', false);
-  const s = await import('../src/search.js');
+  const s = await import('../src/core/search.js');
   s.replaceAllInParas(parasB, '魔', 'm', 'trans', false);
   assert.equal(r.deltas[0].translation, parasB[0].translation);
   assert.equal(parasA[0].translation, '魔法少女', '非破坏: 原地未被修改');

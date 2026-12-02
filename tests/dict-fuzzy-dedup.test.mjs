@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 //         fuzzyLookup 逐词 lookup 对同一个词重复查询（Rust 已去重，此处测 JS 兜底）。
 // 根因 2：变形还原命中与主查询前缀补全合并时同一词头出现两次 → dedupeResults 去重。
 
-import { registerProvider, clearProviders, lookupAllFuzzy, dedupeResults } from '../src/dict.js';
+import { registerProvider, clearProviders, lookupAllFuzzy, dedupeResults } from '../src/core/dict.js';
 
 test('fuzzyLookup: search 返回重复词头时，同一个词只 lookup 一次', async () => {
   clearProviders();

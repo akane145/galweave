@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import {
   MIN_SAMPLES, normalizeMarks, buildSkeleton, inferLayout, describeConflict,
   firstLiteralDiff, toSourcePattern, toTargetPattern, uncoveredRanges,
-} from '../src/format-samples.js';
+} from '../src/core/format-samples.js';
 
 /** 便捷：在 text 里定位子串并标为某字段 */
 function mark(text, sub, field, from = 0){

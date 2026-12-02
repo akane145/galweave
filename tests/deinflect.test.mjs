@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import {
   deinflect, describePath, katakanaToHiragana,
   DEINFLECT_RULES, MAX_CANDIDATES,
-} from '../src/deinflect.js';
+} from '../src/core/deinflect.js';
 
 /** 候选里是否包含某个原形 */
 const has = (list, w) => list.some(c => c.word === w);

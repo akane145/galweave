@@ -9,7 +9,7 @@ import {
   checkKinjiru, kinjiruLabel, NO_LINE_START, NO_LINE_END,
   validateCustomRules, MAX_CUSTOM_NORM_RULES, MAX_CUSTOM_NORM_LENGTH,
   MAX_NORMALIZED_TEXT_LENGTH,
-} from '../src/textnorm.js';
+} from '../src/core/textnorm.js';
 
 test('自定义标点：三个例子按顺序替换，破折号可以由用户选择保留', () => {
   const rules = [{from:'。」',to:'」'}, {from:'……。',to:'……'}, {from:'……——',to:'……'}];

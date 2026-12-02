@@ -3,15 +3,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import * as model from '../src/model.js';
-import { makePara } from '../src/parsers.js';
+import * as model from '../src/core/model.js';
+import { makePara } from '../src/core/parsers.js';
 import {
   STATUS, resetState, setEnabled, setFilter, statusOf, unresolvedCount,
   toggleApprove, toggleIssue, addAnnotation, updateAnnotation, resolveAnnotation, deleteAnnotation,
   demoteApproved, recordChange, snapshot, recordDiff, restoreChange,
   stats, rowPassesFilter, getChanges, collect, setKeys, proofKeys, defaultKeys,
   analyzeRow, analyzeRows, noteInput, settleInput, restoreState, snapshotState,
-} from '../src/proof.js';
+} from '../src/core/proof.js';
 
 function paras3(){
   return [

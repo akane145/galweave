@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { dictSourceToDbPayload } from '../src/db.js';
+import { dictSourceToDbPayload } from '../src/core/db.js';
 
 test('dictSourceToDbPayload: HTTP 源顶层字段打包进 extra(首次迁移形态)', () => {
   const p = dictSourceToDbPayload({

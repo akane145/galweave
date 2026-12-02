@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dictionaryCssCandidates } from '../src/dictionary-profiles.js';
+import { dictionaryCssCandidates } from '../src/core/dictionary-profiles.js';
 
 test('dictionary profiles: 大辞林使用非同名 CSS', () => {
   const out = dictionaryCssCandidates('E:/JPdict/大辞林3.0/スーパー大辞林 3.0.mdx');

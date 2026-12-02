@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import {
   detect, canonicalize, restore, splitText, detectMarks, parseMarkedLine,
   parseBracketSpeaker, detectIdShape, renderReport,
-} from '../src/recognize.js';
+} from '../src/core/recognize.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
@@ -193,8 +193,8 @@ testWithSamples('canonicalize/restore: 编号错位文件(11) 还原保留各自
 /* ---------------- 编辑器模拟 ---------------- */
 
 testWithSamples('simulateEditor: 识别配置让 ○/● 文件全部获得编号', async () => {
-  const { analyzeWithParsers } = await import('../src/recognize.js');
-  const { parseFile, setParseConf, buildExport } = await import('../src/parsers.js');
+  const { analyzeWithParsers } = await import('../src/core/recognize.js');
+  const { parseFile, setParseConf, buildExport } = await import('../src/core/parsers.js');
   const parsers = { parseFile, setParseConf, buildExport };
   const text = readSample('新建 文本文档 (9).txt');
   const p = detect(text, '(9).txt');
@@ -208,8 +208,8 @@ testWithSamples('simulateEditor: 识别配置让 ○/● 文件全部获得编�
 });
 
 testWithSamples('simulateEditor: [[名字]] 规范化后名字栏可用', async () => {
-  const { analyzeWithParsers } = await import('../src/recognize.js');
-  const { parseFile, setParseConf, buildExport } = await import('../src/parsers.js');
+  const { analyzeWithParsers } = await import('../src/core/recognize.js');
+  const { parseFile, setParseConf, buildExport } = await import('../src/core/parsers.js');
   const parsers = { parseFile, setParseConf, buildExport };
   const text = readSample('新建 文本文档 (13).txt');
   const p = detect(text, '新建 文本文档 (13).txt');

@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { diffSourcePair } from '../src/srcdiff.js';
+import { diffSourcePair } from '../src/core/srcdiff.js';
 
 /** 三片拼接必须还原原串（差异区间的基本不变量） */
 function assertAssembles(a, b){

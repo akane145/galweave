@@ -9,7 +9,7 @@ import {
   buildRequest, versionRequest, deckNamesRequest, addNoteRequest, normalizeNote,
   parseResponse, describeError,
   escHtml, buildCardFields, buildNote, autoTags,
-} from '../src/anki.js';
+} from '../src/core/anki.js';
 
 /* ---------------- 请求组装 ---------------- */
 

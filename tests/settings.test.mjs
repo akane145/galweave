@@ -8,7 +8,7 @@ import {
   saveSettings, loadSettings, clearSettingsCache,
   saveBackground, loadBackground, clearBackground,
   isQuotaError, QUOTA_HINT,
-} from '../src/settings.js';
+} from '../src/core/settings.js';
 
 /* ---------------- 环境替身 ---------------- */
 

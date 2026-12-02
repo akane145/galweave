@@ -43,6 +43,9 @@ struct FileRead {
     lossy: bool,
     /// 原文件带不带 BOM(保存时据此决定是否写回 BOM)
     bom: bool,
+    /// 与本次读取同源的原子文件指纹，消除 read_file + file_stat 分离造成的 TOCTOU
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stat: Option<FileStat>,
 }
 
 #[derive(Serialize)]
@@ -53,10 +56,20 @@ struct DirEntry {
     depth: usize,
 }
 
+/// 轻量只读元数据（不读文件内容，大文件快检用）
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FileMeta {
+    exists: bool,
+    size: u64,
+    mtime_ms: i64,
+}
+
 /// 文件指纹: 供「保存前检测外部修改」比对。
 /// size+mtime 是快筛(便宜),hash 才是判据 —— mtime 可能因外部编辑器保留时间戳
 /// 或同一时钟刻度内改写而看不出变化,只比 mtime 会漏报覆盖。
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct FileStat {
     exists: bool,
     size: u64,
@@ -75,9 +88,16 @@ struct WriteOptions {
     allow_lossy: Option<bool>,
     /// 跳过 .bak 备份(进度/proof 文件内部用)
     no_backup: Option<bool>,
+    /// 期望的磁盘文件 FNV-1a 散列；传入时在替换前复核，不一致则拒绝覆盖
+    expected_hash: Option<String>,
+    /// 期望的磁盘文件字节大小（配合 expected_hash 做写前复核）
+    expected_size: Option<u64>,
+    /// 仅当目标文件不存在时才原子创建（消除批量导出同名覆盖的 TOCTOU 竞态）
+    create_new: Option<bool>,
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct WriteResult {
     /// 是否走了「临时文件 + 替换」的原子路径(false = 退化为直接覆盖,见 atomic_reason)
     atomic: bool,
@@ -87,6 +107,9 @@ struct WriteResult {
     /// 备份结果: created / exists(已有备份,未覆盖) / skipped(目标不存在或豁免) / failed
     backup: String,
     backup_error: Option<String>,
+    /// 写入完成后的最新指纹（直接基于本次写出字节生成，避免二次 IPC 竞态）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stat: Option<FileStat>,
 }
 
 // ---------- 编码检测与解码 ----------
@@ -124,6 +147,7 @@ fn decode_with_name(bytes: &[u8], name: &str) -> Result<FileRead, String> {
         encoding: name.to_ascii_lowercase(),
         lossy: had_errors,
         bom: has_bom,
+        stat: None,
     })
 }
 
@@ -131,41 +155,61 @@ fn decode_bytes(bytes: &[u8]) -> FileRead {
     // BOM 优先
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         let (c, _, e) = UTF_8.decode(&bytes[3..]);
-        return FileRead { content: c.into_owned(), encoding: "utf-8".into(), lossy: e, bom: true };
+        return FileRead { content: c.into_owned(), encoding: "utf-8".into(), lossy: e, bom: true, stat: None };
     }
     if bytes.starts_with(&[0xFF, 0xFE]) {
         let (c, _, e) = UTF_16LE.decode(&bytes[2..]);
-        return FileRead { content: c.into_owned(), encoding: "utf-16le".into(), lossy: e, bom: true };
+        return FileRead { content: c.into_owned(), encoding: "utf-16le".into(), lossy: e, bom: true, stat: None };
     }
     if bytes.starts_with(&[0xFE, 0xFF]) {
         let (c, _, e) = UTF_16BE.decode(&bytes[2..]);
-        return FileRead { content: c.into_owned(), encoding: "utf-16be".into(), lossy: e, bom: true };
+        return FileRead { content: c.into_owned(), encoding: "utf-16be".into(), lossy: e, bom: true, stat: None };
     }
     // 严格 UTF-8 校验通过 → utf-8
     if let Ok(s) = std::str::from_utf8(bytes) {
-        return FileRead { content: s.to_string(), encoding: "utf-8".into(), lossy: false, bom: false };
+        return FileRead { content: s.to_string(), encoding: "utf-8".into(), lossy: false, bom: false, stat: None };
     }
     // 逐字节可用性检测: ASCII 为主的伪 8bit 直接按 sjis 处理
     let (sjis, _, sjis_err) = SHIFT_JIS.decode(bytes);
     let (euc, _, euc_err) = EUC_JP.decode(bytes);
     if !sjis_err {
-        return FileRead { content: sjis.into_owned(), encoding: "shift-jis".into(), lossy: false, bom: false };
+        return FileRead { content: sjis.into_owned(), encoding: "shift-jis".into(), lossy: false, bom: false, stat: None };
     }
     if !euc_err {
-        return FileRead { content: euc.into_owned(), encoding: "euc-jp".into(), lossy: false, bom: false };
+        return FileRead { content: euc.into_owned(), encoding: "euc-jp".into(), lossy: false, bom: false, stat: None };
     }
     // 都失败时退回 shift-jis(日本游戏最常见),至少不会 panic。
     // lossy=true 让 UI 能提示"编码可能不对,可手动指定" —— 猜错时用户有据可依。
-    FileRead { content: sjis.into_owned(), encoding: "shift-jis".into(), lossy: true, bom: false }
+    FileRead { content: sjis.into_owned(), encoding: "shift-jis".into(), lossy: true, bom: false, stat: None }
+}
+
+fn metadata_mtime_ms(md: &fs::Metadata) -> i64 {
+    md.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 #[tauri::command]
 fn read_file(path: String, encoding: Option<String>) -> Result<FileRead, String> {
-    let bytes = fs::read(&path).map_err(|e| format!("读取失败 {}: {}", path, e))?;
-    match encoding.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(name) => decode_with_name(&bytes, name),
-        None => Ok(decode_bytes(&bytes)),
-    }
+    use std::io::Read;
+    let mut f = fs::File::open(&path).map_err(|e| format!("读取失败 {}: {}", path, e))?;
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes).map_err(|e| format!("读取失败 {}: {}", path, e))?;
+    let mtime_ms = f.metadata().ok().map(|m| metadata_mtime_ms(&m)).unwrap_or(0);
+    let stat = FileStat {
+        exists: true,
+        size: bytes.len() as u64,
+        mtime_ms,
+        hash: format!("{:016x}", fnv1a64(&bytes)),
+    };
+    let mut res = match encoding.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(name) => decode_with_name(&bytes, name)?,
+        None => decode_bytes(&bytes),
+    };
+    res.stat = Some(stat);
+    Ok(res)
 }
 
 // ---------- 编码写出 ----------
@@ -231,8 +275,7 @@ fn encode_text(content: &str, name: &str, allow_lossy: bool) -> Result<(Vec<u8>,
 
 // ---------- 内容散列(FNV-1a 64) ----------
 
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+fn fnv1a64_update(mut h: u64, bytes: &[u8]) -> u64 {
     for b in bytes {
         h ^= *b as u64;
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
@@ -240,27 +283,48 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
     h
 }
 
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    fnv1a64_update(0xcbf2_9ce4_8422_2325, bytes)
+}
+
+fn compute_file_stat(p: &Path) -> Result<FileStat, String> {
+    use std::io::Read;
+    let mut f = match fs::File::open(p) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(FileStat { exists: false, size: 0, mtime_ms: 0, hash: String::new() });
+        }
+        Err(e) => return Err(format!("读取文件状态失败 {}: {}", p.display(), e)),
+    };
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut total: u64 = 0;
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| format!("读取文件失败 {}: {}", p.display(), e))?;
+        if n == 0 { break; }
+        h = fnv1a64_update(h, &buf[..n]);
+        total += n as u64;
+    }
+    let mtime_ms = f.metadata().ok().map(|m| metadata_mtime_ms(&m)).unwrap_or(0);
+    Ok(FileStat { exists: true, size: total, mtime_ms, hash: format!("{:016x}", h) })
+}
+
 #[tauri::command]
-fn file_stat(path: String) -> Result<FileStat, String> {
+fn file_meta(path: String) -> Result<FileMeta, String> {
     let p = Path::new(&path);
     let md = match fs::metadata(p) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(FileStat { exists: false, size: 0, mtime_ms: 0, hash: String::new() });
+            return Ok(FileMeta { exists: false, size: 0, mtime_ms: 0 });
         }
-        Err(e) => return Err(format!("读取文件状态失败 {}: {}", path, e)),
+        Err(e) => return Err(format!("读取文件元数据失败 {}: {}", path, e)),
     };
-    let mtime_ms = md
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    let hash = match fs::read(p) {
-        Ok(b) => format!("{:016x}", fnv1a64(&b)),
-        Err(e) => return Err(format!("读取文件失败 {}: {}", path, e)),
-    };
-    Ok(FileStat { exists: true, size: md.len(), mtime_ms, hash })
+    Ok(FileMeta { exists: true, size: md.len(), mtime_ms: metadata_mtime_ms(&md) })
+}
+
+#[tauri::command]
+fn file_stat(path: String) -> Result<FileStat, String> {
+    compute_file_stat(Path::new(&path))
 }
 
 // ---------- 原子写入 ----------
@@ -362,6 +426,81 @@ fn write_file(path: String, content: String, opts: Option<WriteOptions>) -> Resu
 
     let (bytes, lossy) = encode_text(&content, &enc_name, allow_lossy)?;
 
+    // 写前复核期望指纹（缩小 file_stat 与原子替换之间的 TOCTOU 窗口）
+    if o.expected_hash.is_some() || o.expected_size.is_some() {
+        let cur = compute_file_stat(p)?;
+        let hash_mismatch = match o.expected_hash.as_deref() {
+            Some(exp) if !exp.is_empty() => !cur.exists || cur.hash != exp,
+            _ => false,
+        };
+        let size_mismatch = match o.expected_size {
+            Some(exp) => !cur.exists || cur.size != exp,
+            None => false,
+        };
+        if hash_mismatch || size_mismatch {
+            return Err("EXTERNAL_CONFLICT: 原文件在写入前已被外部修改，已中止覆盖。".into());
+        }
+    }
+
+    if o.create_new.unwrap_or(false) {
+        let parent = p.parent().unwrap_or_else(|| Path::new("."));
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建目标目录失败 {}: {}", path, e))?;
+        }
+        // 先写同目录临时文件并 sync_all，再用 hard_link 原子不覆盖发布（消除半成品与 TOCTOU 覆盖窗口）
+        let stem = p.file_name().and_then(|s| s.to_str()).unwrap_or("file");
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = parent.join(format!(".{}.galweave.new.{}.{}.tmp", stem, std::process::id(), nanos));
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| format!("创建临时文件失败 {}: {}", path, e))?;
+        let write_res = (|| -> std::io::Result<()> {
+            use std::io::Write;
+            f.write_all(&bytes)?;
+            f.sync_all()?;
+            Ok(())
+        })();
+        drop(f);
+        if let Err(e) = write_res {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("写入临时文件失败 {}: {}", path, e));
+        }
+        match fs::hard_link(&tmp, p) {
+            Ok(()) => {
+                let _ = fs::remove_file(&tmp);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!("ALREADY_EXISTS: 目标文件已存在，已拒绝覆盖 {}", path));
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!("无法原子创建不覆盖文件（文件系统不支持硬链接或权限不足） {}: {}", path, e));
+            }
+        }
+        let post_mtime = fs::metadata(p).ok().map(|m| metadata_mtime_ms(&m)).unwrap_or(0);
+        let stat = Some(FileStat {
+            exists: true,
+            size: bytes.len() as u64,
+            mtime_ms: post_mtime,
+            hash: format!("{:016x}", fnv1a64(&bytes)),
+        });
+        let _ = lossy;
+        return Ok(WriteResult {
+            atomic: true,
+            atomic_reason: None,
+            encoding: enc_name,
+            backup: "skipped".into(),
+            backup_error: None,
+            stat,
+        });
+    }
+
     // 进度/proof 文件本身就是备份,不再生成 .bak,避免 .galweave 里堆一层无意义副本
     let is_aux = path.ends_with(".progress.json") || path.ends_with(".proof.json");
     let (backup, backup_error) = if o.no_backup.unwrap_or(false) || is_aux {
@@ -376,8 +515,16 @@ fn write_file(path: String, content: String, opts: Option<WriteOptions>) -> Resu
         return Err(format!("写入失败 {}: {}", path, atomic_reason.unwrap_or_else(|| "原子替换未完成".into())));
     }
 
+    let post_mtime = fs::metadata(p).ok().map(|m| metadata_mtime_ms(&m)).unwrap_or(0);
+    let stat = Some(FileStat {
+        exists: true,
+        size: bytes.len() as u64,
+        mtime_ms: post_mtime,
+        hash: format!("{:016x}", fnv1a64(&bytes)),
+    });
+
     let _ = lossy;
-    Ok(WriteResult { atomic, atomic_reason, encoding: enc_name, backup, backup_error })
+    Ok(WriteResult { atomic, atomic_reason, encoding: enc_name, backup, backup_error, stat })
 }
 
 
@@ -534,6 +681,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         // 词典引擎共享状态(SQLite 词典源注册表 + MDX/MDD 句柄)
         .manage(dict_cmds::DictState::new())
+        // 译注库共享状态(独立 SQLite proof-kb.db)
+        .manage(proof_kb::ProofKbState::new())
         // 桌面端拖拽: Webview 会拦截 HTML5 drop,拿不到路径;
         // 改由窗口级 DragDrop 事件取真实路径,再 emit 给前端。
         .on_window_event(|window, event| {
@@ -542,11 +691,14 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            read_file, write_file, remove_file, list_dir, read_app_file, write_app_file, read_file_b64, app_dir, file_stat,
+            read_file, write_file, remove_file, list_dir, read_app_file, write_app_file, read_file_b64, app_dir, file_stat, file_meta,
             create_obsidian_note, open_obsidian_note, create_obsidian_report,
             dict_cmds::mdx_open, dict_cmds::mdx_lookup, dict_cmds::mdx_prefix, dict_cmds::mdx_search, dict_cmds::mdx_close,
             dict_cmds::mdd_open, dict_cmds::mdd_resource, dict_cmds::mdd_close,
             dict_cmds::dict_list_sources, dict_cmds::dict_add_source, dict_cmds::dict_remove_source, dict_cmds::dict_set_enabled,
+            proof_kb::proof_kb_list, proof_kb::proof_kb_save, proof_kb::proof_kb_delete, proof_kb::proof_kb_batch_upsert,
+            proof_kb::proof_kb_batch_save_conditional,
+            proof_kb::proof_kb_meta_get, proof_kb::proof_kb_meta_set, proof_kb::proof_kb_read_obsidian_cases,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -556,6 +708,8 @@ pub fn run() {
 pub mod mdict;
 // ---------- 词典 Tauri 命令层(SQLite 词典源 + 句柄) ----------
 pub mod dict_cmds;
+// ---------- 译注库 Tauri 命令层(独立 SQLite proof-kb.db) ----------
+pub mod proof_kb;
 
 #[cfg(test)]
 mod tests {
@@ -801,6 +955,7 @@ mod tests {
             encoding: Some("shift-jis".into()),
             allow_lossy: None,
             no_backup: None,
+            ..Default::default()
         });
         write_file(src.to_string_lossy().into_owned(), "こんにちは".into(), opts).unwrap();
         // 字节层是 SJIS(不是 UTF-8)
@@ -824,6 +979,40 @@ mod tests {
         .unwrap();
         assert_eq!(r.backup, "skipped");
         assert!(!dir.join(".galweave").join("x.txt.bak").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_file_returns_inline_stat_and_write_file_rejects_external_conflict() {
+        let dir = temp_dir("atomic-stat-conflict");
+        let src = dir.join("script.txt");
+        fs::write(&src, "old-content").unwrap();
+        let path_str = src.to_string_lossy().into_owned();
+
+        let read = read_file(path_str.clone(), None).unwrap();
+        let st = read.stat.expect("read_file must return inline stat");
+        assert!(st.exists);
+        assert_eq!(st.size, 11);
+
+        let meta = file_meta(path_str.clone()).unwrap();
+        assert!(meta.exists);
+        assert_eq!(meta.size, 11);
+
+        // 外部进程改写磁盘文件
+        fs::write(&src, "external-edit").unwrap();
+        let err = write_file(
+            path_str.clone(),
+            "my-old-save".into(),
+            Some(WriteOptions {
+                expected_hash: Some(st.hash.clone()),
+                expected_size: Some(st.size),
+                ..Default::default()
+            }),
+        )
+        .err()
+        .expect("must reject external conflict");
+        assert!(err.contains("EXTERNAL_CONFLICT"));
+        assert_eq!(fs::read_to_string(&src).unwrap(), "external-edit");
         let _ = fs::remove_dir_all(&dir);
     }
 }

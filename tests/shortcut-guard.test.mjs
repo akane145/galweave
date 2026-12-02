@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { isGlobalCommandKey, isEditableElement } from '../src/shortcut-guard.js';
+import { isGlobalCommandKey, isEditableElement } from '../src/core/shortcut-guard.js';
 
 /* ---------------- 全局命令键 ---------------- */
 

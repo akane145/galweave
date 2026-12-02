@@ -8,7 +8,7 @@ import {
   STATS_VERSION, STATS_KEEP_DAYS, SPEED_WINDOW_DAYS, CHART_DAYS,
   dayKey, dayLabel, dayGap, emptyStore, normalizeStore, trimDays, recordDay,
   historyOf, dailyRates, countBySource, summarize, etaText,
-} from '../src/stats.js';
+} from '../src/core/stats.js';
 
 /* ---------------- 日期 ---------------- */
 

@@ -9,7 +9,7 @@ async function jsFiles(dir){
   for (const ent of await readdir(dir, { withFileTypes: true })){
     const url = new URL(ent.name + (ent.isDirectory() ? '/' : ''), dir);
     if (ent.isDirectory()) out.push(...await jsFiles(url));
-    else if (ent.name.endsWith('.js')) out.push(url);
+    else if (ent.name.endsWith('.js') || ent.name.endsWith('.svelte')) out.push(url);
   }
   return out;
 }

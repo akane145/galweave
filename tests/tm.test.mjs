@@ -11,7 +11,7 @@ import {
   addEntry, findExact, findSimilar, collectFromParas, suggestLabel,
   entryId, normalizeStatus, entrySourceLabel, isConfirmed, confirmEntry,
   variantsOf, findConfirmed, suggestLabelWithSource,
-} from '../src/tm.js';
+} from '../src/core/tm.js';
 
 /* ---------------- 规范化 ---------------- */
 

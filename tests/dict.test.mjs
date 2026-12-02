@@ -3,16 +3,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { parseCsv, toGlossary, fromGlossary } from '../src/csv.js';
-import { currentToken, matchSuggestions } from '../src/suggest.js';
-import { mergeSnippets, sanitizeSnippets, projectSnippetsPath } from '../src/snippets.js';
-import { cloneGloss, sanitizePersona, setPersona, personaText } from '../src/glossary.js';
+import { parseCsv, toGlossary, fromGlossary } from '../src/core/csv.js';
+import { currentToken, matchSuggestions } from '../src/core/suggest.js';
+import { mergeSnippets, sanitizeSnippets, projectSnippetsPath } from '../src/core/snippets.js';
+import { cloneGloss, sanitizePersona, setPersona, personaText } from '../src/core/glossary.js';
+import { deinflect, describePath } from '../src/core/deinflect.js';
 import {
   parseDictJson, matchEntries, extractPath, httpToResults, lookupAll,
   createJsonDictProvider, createHttpDictProvider,
-  registerProvider, clearProviders, getProviders,
-  groupDictResults, favoriteKey, isFavorite, toggleFavorite, hasDirectHit,
-} from '../src/dict.js';
+  registerProvider, removeProvider, clearProviders, getProviders,
+  groupDictResults, collectDictEntriesFromTree, favoriteKey, isFavorite, toggleFavorite, hasDirectHit,
+  extractEntryHtml, extractEntryPlainText, executeDictLookup,
+} from '../src/core/dict.js';
 
 /* ---------------- CSV 解析 ---------------- */
 
@@ -399,4 +401,69 @@ test('hasDirectHit: 空/非法输入安全', () => {
 test('hasDirectHit: 多条结果里任一条命中即可', () => {
   const r = [{ headword: '食べすぎる', reading: '' }, { headword: '食べた', reading: '' }];
   assert.equal(hasDirectHit(r, '食べた'), true);
+});
+
+test('executeDictLookup: 正确解包 lookupAll、变形还原、模糊查询与 removeProvider 释放', async () => {
+  let disposed = false;
+  clearProviders();
+  const jp = createJsonDictProvider({
+    id: 'dict:jp',
+    name: '基础辞典',
+    entries: {
+      食べる: { reading: 'たべる', senses: [{ pos: '動詞', gloss: '吃；进食' }] },
+      夕焼け: { reading: 'ゆうやけ', senses: [{ gloss: '晚霞' }] },
+    },
+  });
+  jp.dispose = () => { disposed = true; };
+  registerProvider(jp);
+
+  // 直接命中（不应把 {word, results, errors} 传给 dedupeResults）
+  const direct = await executeDictLookup('食べる', getProviders(), { deinflectFn: deinflect, describePathFn: describePath });
+  assert.equal(direct.results.length, 1);
+  assert.equal(direct.deinflectInfo, null);
+
+  // 活用形变形还原命中
+  const inflected = await executeDictLookup('食べた', getProviders(), { deinflectFn: deinflect, describePathFn: describePath });
+  assert.equal(inflected.results.length, 1);
+  assert.equal(inflected.results[0].headword, '食べる');
+  assert.equal(inflected.deinflectInfo?.baseForm, '食べる');
+  assert.ok(inflected.deinflectInfo?.pathText);
+
+  // 模糊查询（包含匹配）
+  const fuzzyHit = await executeDictLookup('焼け', getProviders(), { fuzzy: true, deinflectFn: deinflect, describePathFn: describePath });
+  assert.equal(fuzzyHit.results.length, 1);
+  assert.equal(fuzzyHit.results[0].headword, '夕焼け');
+
+  // MDX HTML 释义提取（senses[].html）与多词典分组提取
+  const mdxEntry = { headword: '愛', reading: '', senses: [{ gloss: '', html: '<div><b>あい</b> 爱情</div>' }], source: 'MDX', sourceId: 'mdx:a' };
+  assert.equal(extractEntryHtml(mdxEntry), '<div><b>あい</b> 爱情</div>');
+  assert.equal(extractEntryPlainText(mdxEntry), 'あい 爱情');
+  const grouped = groupDictResults([
+    mdxEntry,
+    { headword: '愛', reading: '', senses: [{ pos: '名', gloss: '恋爱' }], source: 'JSON', sourceId: 'json:b' },
+  ]);
+  assert.equal(grouped.length, 1);
+  assert.equal(extractEntryPlainText(grouped[0]), 'あい 爱情；名 恋爱');
+
+  // removeProvider 调用 dispose 并移除
+  assert.equal(removeProvider('dict:jp'), true);
+  assert.equal(disposed, true);
+  assert.equal(getProviders().length, 0);
+});
+
+test('collectDictEntriesFromTree: 递归扫描目录树筛选 mdx 与词典 json 并过滤非词典/资源文件', () => {
+  const tree = [
+    { kind: 'directory', name: '明镜', path: 'E:/Dicts/明镜' },
+    { kind: 'file', name: 'MK3.mdx', path: 'E:/Dicts/明镜/MK3.mdx' },
+    { kind: 'file', name: 'MK3.mdd', path: 'E:/Dicts/明镜/MK3.mdd' },
+    { kind: 'file', name: 'MK3.css', path: 'E:/Dicts/明镜/MK3.css' },
+    { kind: 'file', name: 'custom.json', path: 'E:/Dicts/custom.json' },
+    { kind: 'file', name: 'settings.json', path: 'E:/Dicts/settings.json' },
+    { kind: 'file', name: 'glossary.json', path: 'E:/Dicts/glossary.json' },
+    { kind: 'file', name: 'backup.galweave.json', path: 'E:/Dicts/backup.galweave.json' },
+    { kind: 'file', name: 'MK3.mdx', path: 'E:\\Dicts\\明镜\\MK3.mdx' }, // 重复路径应去重
+    { kind: 'file', name: 'readme.txt', path: 'E:/Dicts/readme.txt' },
+  ];
+  const picked = collectDictEntriesFromTree(tree);
+  assert.deepEqual(picked.map((x) => x.name), ['MK3.mdx', 'custom.json']);
 });

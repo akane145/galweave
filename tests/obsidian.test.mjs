@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { makePara } from '../src/parsers.js';
-import { buildCase, caseMarkdown, normalizeSource, obsidianUri, resolveChangeRow, snapshotChange } from '../src/obsidian.js';
-import { createDirectoryNote } from '../src/obsidian-files.js';
+import { makePara } from '../src/core/parsers.js';
+import { buildCase, caseMarkdown, normalizeSource, obsidianUri, resolveChangeRow, snapshotChange } from '../src/core/obsidian.js';
+import { createDirectoryNote } from '../src/core/obsidian-files.js';
 
 const paras = () => [makePara('☆0000☆☆雨が降っている。', '下雨了。'), makePara('☆0001☆紬☆「待ってた？」', '「当前的另一种译法」'), makePara('☆0002☆☆彼女は笑った。', '她笑了。')];
 const change = p => ({ id: 'c_123_abc', paraId: p[1].orig, line: 2, field: 'translation', before: '「等了吗？」', after: '「你在等我？」', at: 123, source: 'edit' });

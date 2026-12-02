@@ -9,7 +9,7 @@ import {
   entryKey, normalizeEntry, mergeFontLibrary, addEntries,
   removeBySource, removeFamily, isImportedFamily,
   weightLabel, faceLabel, formatBytes, groupFonts, cssFamilyValue,
-} from '../src/fonts.js';
+} from '../src/core/fonts.js';
 
 test('fontExt / isFontFile: 扩展名识别', () => {
   assert.equal(fontExt('a/b/Font.TTF'), 'ttf');

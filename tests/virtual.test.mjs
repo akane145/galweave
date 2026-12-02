@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createRowHeightModel } from '../src/virtuallist.js';
+import { createRowHeightModel } from '../src/core/virtuallist.js';
 
 /* ---------------- 基础: 估算 / 前缀和 / 定位 ---------------- */
 

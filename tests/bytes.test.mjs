@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { utf8Bytes, sjisBytes, byteCount, usageLevel, formatByteTitle, encodingLabel, normalizeEncoding, encodingName, ENCODINGS, normalizeByteLimit, BYTE_LIMIT_MIN, BYTE_LIMIT_MAX, BYTE_LIMIT_DEFAULT } from '../src/bytes.js';
+import { utf8Bytes, sjisBytes, byteCount, usageLevel, formatByteTitle, encodingLabel, normalizeEncoding, encodingName, ENCODINGS, normalizeByteLimit, BYTE_LIMIT_MIN, BYTE_LIMIT_MAX, BYTE_LIMIT_DEFAULT } from '../src/core/bytes.js';
 
 test('utf8Bytes：ASCII 1 字节 / 中文 3 字节 / 日文假名 3 字节', () => {
   assert.equal(utf8Bytes('abc'), 3);

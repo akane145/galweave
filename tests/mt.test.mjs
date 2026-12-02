@@ -10,11 +10,12 @@ import {
   buildLlmSystemPrompt, buildLlmUserPrompt, buildLlmMessages, buildContextBlock, buildSpeechPrompt,
   detectSakuraPromptVersion, buildGlossaryText, buildSakuraMessagesV,
   migrateMtSettings, registerProvider, translateTextProtected, translateLinesBatched,
+  recoverProtectedTokens,
   stripControlChars, translateText, setProviderConfig, resetLlmContext, getLlmContext,
   BATCH_MODES, BATCH_SIZE_MIN, BATCH_SIZE_MAX, BATCH_SIZE_DEFAULT,
   normalizeBatchMode, normalizeBatchSize, buildBatchUserText, parseNumberedLines,
   MtAbortError, isMtAbort, translateBatch,
-} from '../src/mt.js';
+} from '../src/core/mt.js';
 
 /* ---------------- URL 归一化 ---------------- */
 
@@ -107,14 +108,14 @@ test('translateTextProtected: 换行标签被模型吃掉时自动回填，不�
   assert.equal(await translateTextProtected('test-drop-break', '原文[r]', null), '原文[r]');
 });
 
-test('translateTextProtected: 命令类标签丢失仍然拒绝，并指明是哪个控制符', async () => {
+test('translateTextProtected: 命令类标签丢失时阻止自动写入', async () => {
   registerProvider({
     id: 'test-drop-cmd', name: 'test', isConfigured: () => true,
-    async translate(text){ return text.replace(/⟦[^⟧]+⟧/, ''); },
+    async translate(text){ return text.replace(/⟦[^⟧]+⟧/, '').replace('原文', '译文'); },
   });
   await assert.rejects(
-    () => translateTextProtected('test-drop-cmd', '原文%p100;', null),
-    /定位命令 %p100;/
+    () => translateTextProtected('test-drop-cmd', '原文%p100;后续', null),
+    err => err && err.code === 'MT_CONTROL_TOKEN_ERROR' && /定位命令 %p100;/.test(err.message),
   );
 });
 
@@ -135,20 +136,35 @@ test('占位符别名：模型改写命令占位符的括号和冒号后仍可�
   assert.equal(await translateTextProtected('test-control-alias-command', 'A%p100;B'), '甲%p100;乙');
 });
 
-test('占位符别名：原文没有控制符时也拒绝模型编造的标记', async () => {
+test('占位符别名：原文没有控制符时模型编造占位符碎片或裸命令均阻止写入', async () => {
   registerProvider({
     id: 'test-control-alias-invented', name: 'test', isConfigured: () => true,
     async translate(){ return '译文【GWCTRL:0】'; },
   });
-  await assert.rejects(() => translateTextProtected('test-control-alias-invented', '原文'), /已拒绝写入/);
+  await assert.rejects(
+    () => translateTextProtected('test-control-alias-invented', '原文', null),
+    err => err && err.code === 'MT_CONTROL_TOKEN_ERROR',
+  );
+
+  registerProvider({
+    id: 'test-control-invented-bare', name: 'test', isConfigured: () => true,
+    async translate(){ return '译文%p9;'; },
+  });
+  await assert.rejects(
+    () => translateTextProtected('test-control-invented-bare', '原文', null),
+    err => err && err.code === 'MT_CONTROL_TOKEN_ERROR',
+  );
 });
 
-test('占位符别名：原样标记与括号变体重复时拒绝整行', async () => {
+test('占位符别名：原样标记与括号变体重复时阻止写入', async () => {
   registerProvider({
     id: 'test-control-alias-duplicate', name: 'test', isConfigured: () => true,
     async translate(){ return '译文⟦GWCTRL:0⟧【GWCTRL:0】'; },
   });
-  await assert.rejects(() => translateTextProtected('test-control-alias-duplicate', '原文[r]'), /重复/);
+  await assert.rejects(
+    () => translateTextProtected('test-control-alias-duplicate', '原文[r]后', null),
+    err => err && err.code === 'MT_CONTROL_TOKEN_ERROR' && /重复/.test(err.message),
+  );
 });
 
 test('占位符别名：批次逐行恢复各自的控制符', async () => {
@@ -160,12 +176,30 @@ test('占位符别名：批次逐行恢复各自的控制符', async () => {
   assert.deepEqual(await translateLinesBatched('test-control-alias-batch', ['A' + control + 'B', 'C[np]D']), ['甲' + control + '乙', '丙[np]丁']);
 });
 
-test('占位符别名：批次中出现未知编号时返回失败供调用方退回逐行', async () => {
+test('占位符别名：批次中出现未知编号时拒绝写入（抛 MT_CONTROL_TOKEN_ERROR）', async () => {
   registerProvider({
     id: 'test-control-alias-batch-unknown', name: 'test', isConfigured: () => true,
     async translate(){ return '1. 甲【GWCTRL:0】\n2. 乙【GWCTRL:99】'; },
   });
-  assert.equal(await translateLinesBatched('test-control-alias-batch-unknown', ['A[r]', 'B[r]']), null);
+  await assert.rejects(
+    () => translateLinesBatched('test-control-alias-batch-unknown', ['A[r]中', 'B[r]中'], null),
+    err => err && err.code === 'MT_CONTROL_TOKEN_ERROR',
+  );
+});
+
+test('translateTextProtected: 边缘控制符剥离后无损拼回，模型完全看不到首尾边缘控制符', async () => {
+  let received = '';
+  registerProvider({
+    id: 'test-edge-envelope', name: 'test', isConfigured: () => true,
+    async translate(text){
+      received = text;
+      return '译文';
+    },
+  });
+  const out = await translateTextProtected('test-edge-envelope', '%p100;原文[np]');
+  assert.equal(received, '原文');
+  assert.equal(out, '%p100;译文[np]');
+  assert.equal(typeof recoverProtectedTokens, 'function');
 });
 
 /* ---------------- 控制字符清洗（传输边界，双向） ---------------- */
@@ -403,7 +437,8 @@ test('detectSakuraPromptVersion: 按模型名识别', () => {
   assert.equal(detectSakuraPromptVersion('sakura-qwen2.5-v1.0'), 'v1.0');
   assert.equal(detectSakuraPromptVersion('sakura-qwen3-v1.5'), 'v1.5');
   assert.equal(detectSakuraPromptVersion('GalTransl_LLM'), 'GalTransl');
-  assert.equal(detectSakuraPromptVersion('hy-mt2-qwen'), 'GalTransl');
+  assert.equal(detectSakuraPromptVersion('hy-mt2-qwen'), 'Hy-MT2');
+  assert.equal(detectSakuraPromptVersion('Index-Translate-v1'), 'Index-Translate');
 });
 
 test('buildGlossaryText: 版本化格式(v1.0 <|sep|> / 其余 -> / v0.9 空)', () => {

@@ -1,16 +1,10 @@
 # Galweave
 
-视觉小说（galgame）日译中辅助翻译与校对工具。当前发布版本：**v5.4.1**（2026-10-25）。
+视觉小说日译中工作台，集成机翻、词典、术语管理与逐行校对。
 
 ## 下载
 
-前往 [GitHub Releases](https://github.com/akane145/galweave/releases/tag/v5.4.1) 下载：
-
-- Galweave_5.4.1_x64-setup.exe：Windows x64 安装版。
-- Galweave_5.4.1_x64_en-US.msi：Windows x64 MSI 安装包。
-- Galweave_5.4.1_x64.exe：直接运行版，需要 WebView2 运行时。
-- Galweave_5.4.1_browser.zip：浏览器版，解压后保留全部文件并打开 index.html。
-- SHA256SUMS.txt：下载文件的 SHA-256 校验值。
+[Galweave v6.0.0](https://github.com/akane145/galweave/releases/tag/v6.0.0) 提供 Windows x64 安装包、独立运行版和单文件 HTML 版。文件名含 NoMT 的桌面版适合只做人工翻译与校对。
 
 ## 主要功能
 
@@ -56,8 +50,8 @@ npm run tauri -- build --bundles nsis
 ```
 
 程序位于 src-tauri/target/release/galweave.exe；安装包位于其 bundle/nsis/ 目录。
-浏览器版执行 npm run build:html，发布时保留 dist-single 内全部文件。
-无机翻版本执行 npm run tauri:build:no-mt。本次 Release 提供标准桌面版。
+浏览器版执行 npm run build:html，本地可直接打开 dist-single/index.html。
+无机翻版本执行 npm run tauri:build:no-mt。本次发布同时提供标准版和无机翻版。
 
 ## 数据说明
 

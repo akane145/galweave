@@ -8,8 +8,8 @@ import {
   ENCODINGS, DEFAULT_ENCODING,
   normalizeEncoding, encodingInfo, encodingLabel,
   canWriteEncoding, writeEncodingOptions, suggestWriteEncoding,
-  encodingWarning, looksChinese,
-} from '../src/encoding.js';
+  effectiveSourceEncoding, encodingWarning, looksChinese,
+} from '../src/core/encoding.js';
 
 test('normalizeEncoding: 别名归一到规范 id', () => {
   assert.equal(normalizeEncoding('utf-8'), 'utf-8');
@@ -113,4 +113,12 @@ test('looksChinese: 只看样本前若干字符（性能约束，长文本不全
   const long = 'あ'.repeat(5000) + '这句话';
   assert.equal(looksChinese(long, 100), false, '超出样本范围的中文不应被扫到');
   assert.equal(looksChinese(long, 6000), true);
+});
+
+test('effectiveSourceEncoding: 读取带 BOM/无 BOM/SJIS 均准确还原对应写出编码', () => {
+  assert.equal(effectiveSourceEncoding('utf-8', false), 'utf-8');
+  assert.equal(effectiveSourceEncoding('utf-8', true), 'utf-8-bom');
+  assert.equal(effectiveSourceEncoding('shift-jis', false), 'shift-jis');
+  assert.equal(effectiveSourceEncoding('utf-16le', true), 'utf-16le');
+  assert.equal(effectiveSourceEncoding('', false), DEFAULT_ENCODING);
 });

@@ -11,21 +11,21 @@ import {
   buildStarPrefix, buildExport, scanTerms, setParseConf, getParseConf, parseConf,
   buildOrigHighlights, migrateNameTranslations, mergeSavedState,
   validateParseConf
-} from '../src/parsers.js';
-import { detect } from '../src/recognize.js';
+} from '../src/core/parsers.js';
+import { detect } from '../src/core/recognize.js';
 import {
   computeMatches, replaceOnce, replaceAllInParas, countMatches, replaceAllText, jumpToIndex
-} from '../src/search.js';
+} from '../src/core/search.js';
 import {
   applyNames, applyTermsToTranslations, recordNameIfNew
-} from '../src/glossary.js';
-import { projectGlossaryPath, normalizeDirPath } from '../src/glossary.js';
+} from '../src/core/glossary.js';
+import { projectGlossaryPath, normalizeDirPath } from '../src/core/glossary.js';
 import {
   buildSakuraMessages, buildSakuraUserText, buildSakuraPrompt,
   buildGlossaryText, parseSakuraResponse, SAKURA_SYSTEM, SAKURA_USER_PLAIN,
   extractQuoteContent
-} from '../src/mt.js';
-import * as model from '../src/model.js';
+} from '../src/core/mt.js';
+import * as model from '../src/core/model.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');

@@ -11,9 +11,9 @@ import {
   addMark, removeMark, fieldLabel,
   stateFromRule, sampleFromFragments,
   buildRule, cloneState, DEFAULT_TITLES,
-} from '../src/format-editor-state.js';
-import { buildSkeleton, inferLayout } from '../src/format-samples.js';
-import { validateFormatV2, migrateV1ToV2, BUILTIN_FORMATS } from '../src/offline-formats.js';
+} from '../src/core/format-editor-state.js';
+import { buildSkeleton, inferLayout } from '../src/core/format-samples.js';
+import { validateFormatV2, migrateV1ToV2, BUILTIN_FORMATS } from '../src/core/offline-formats.js';
 
 /* ---------------- 构造 ---------------- */
 
@@ -355,4 +355,35 @@ test('buildRule: 空状态 → 明确失败而非产出空档案', () => {
   const built = buildRule({ layouts: [] }, inferLayout);
   assert.equal(built.ok, false);
   assert.match(built.errors[0].message, /还没有可用的布局/);
+});
+
+test('allowSourceNameWriteback: stateFromRule / cloneState / buildRule 正确往返传递且默认不输出多余字段', () => {
+  const s0 = createEditorState();
+  assert.equal(s0.allowSourceNameWriteback, false);
+  assert.equal(cloneState(s0).allowSourceNameWriteback, false);
+
+  const v2Enabled = {
+    version: 2,
+    name: '单行角色头',
+    pairing: 'id',
+    ignore: [],
+    allowSourceNameWriteback: true,
+    sourcePatterns: [
+      { id:'s1', kind:'dialogue', target:'t1', fragments:[{type:'literal',value:'【'},{type:'field',field:'name'},{type:'literal',value:'】\n○'},{type:'field',field:'id'},{type:'literal',value:'○'},{type:'field',field:'text'}] },
+    ],
+    targetPatterns: [
+      { id:'t1', fragments:[{type:'literal',value:'●'},{type:'field',field:'id'},{type:'literal',value:'●'},{type:'field',field:'text'}] },
+    ],
+  };
+  const back = stateFromRule(v2Enabled);
+  assert.equal(back.allowSourceNameWriteback, true);
+  const rebuilt = buildRule(back, inferLayout);
+  assert.equal(rebuilt.ok, true);
+  assert.equal(rebuilt.rule.allowSourceNameWriteback, true);
+
+  const backOff = cloneState({ ...back, allowSourceNameWriteback: false });
+  assert.equal(backOff.allowSourceNameWriteback, false);
+  const rebuiltOff = buildRule(backOff, inferLayout);
+  assert.equal(rebuiltOff.ok, true);
+  assert.equal('allowSourceNameWriteback' in rebuiltOff.rule, false);
 });

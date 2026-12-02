@@ -11,9 +11,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { replaceAllInParasDeltas } from '../src/search-remote.js';
-import { replaceAllInParas } from '../src/search.js';
-import { makePara } from '../src/parsers.js';
+import { replaceAllInParasDeltas } from '../src/core/search-remote.js';
+import { replaceAllInParas } from '../src/core/search.js';
+import { makePara } from '../src/core/parsers.js';
 
 /* ---------------- 非破坏性：预览不修改输入 ---------------- */
 

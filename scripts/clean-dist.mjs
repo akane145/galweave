@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const root = dirname(fileURLToPath(import.meta.url)) + '/..';
+const strict = process.argv.includes('--strict');
 const targets = process.argv.slice(2).filter(a => !a.startsWith('-'));
 const dirs = targets.length ? targets : ['dist'];
 
@@ -49,6 +50,7 @@ if (failed.length){
     console.warn('  - ' + f.rel + '（仍有 ' + f.left + ' 个文件）' + (f.err ? '：' + f.err : ''));
   }
   console.warn('  处理方式：手动删除该目录后重新构建。');
+  if (strict) process.exit(1);
 } else {
   console.log('[clean-dist] 已清空：' + dirs.join('、'));
 }

@@ -4,7 +4,7 @@ import {
   countStates, segments, ratio, percent, percentText,
   isComplete, hasData, summaryText,
   APPROVED, PENDING, ISSUE,
-} from '../src/filestats.js';
+} from '../src/core/filestats.js';
 
 // 造段落：done 控制翻译态，st 给 pr.status（不传则该行无 pr 记录）
 let seq = 0;

@@ -7,7 +7,7 @@ import {
   MIN_TERM_LEN, MAX_TERM_HITS_PER_ROW, QA_KINDS,
   normalizeDigits, termEntries, extractTokens,
   termMisses, nameConflicts, tokenMisses, punctMisses, analyzeQA, analyzeRowQA, controlMisses,
-} from '../src/qa.js';
+} from '../src/core/qa.js';
 
 /** 造一条普通（非 NAME）段落；brackets=false 时 transValue === translation */
 const P = (content, translation, extra = {}) => ({

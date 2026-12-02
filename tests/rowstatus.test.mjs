@@ -1,7 +1,7 @@
 // rowstatus.test.mjs — 单行状态判定(纯逻辑)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rowStatusInfo, rowStatusClass, ST_TODO, ST_PENDING, ST_ISSUE, ST_APPROVED } from '../src/rowstatus.js';
+import { rowStatusInfo, rowStatusClass, ST_TODO, ST_PENDING, ST_ISSUE, ST_APPROVED } from '../src/core/rowstatus.js';
 
 test('null / 空段落 → 未翻译', () => {
   assert.deepEqual(rowStatusInfo(null), { key: ST_TODO, glyph: '○', label: '未翻译', cls: ST_TODO });

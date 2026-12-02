@@ -1,0 +1,293 @@
+/* src/ui/styles/tokens.css — Galweave「台本纸墨」全局 Design Tokens（三主题均经 WCAG 2.x 实测校准） */
+
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* ── 表面五级阶梯 ── */
+  --surface-canvas:  #0D1016;
+  --surface-base:    #12161F;
+  --surface-panel:   #171C27;
+  --surface-raised:  #1E2433;
+  --surface-overlay: #242B3B;
+
+  /* ── 描边三阶 ── */
+  --border-hair:   rgba(210, 224, 245, 0.08);
+  --border-soft:   rgba(210, 224, 245, 0.14);
+  --border-strong: rgba(210, 224, 245, 0.24);
+
+  /* ── 文字四阶（对 --surface-panel 与 --surface-base 均 ≥ AA/AAA） ── */
+  --ink-hi:  #EAEEF6;
+  --ink:     #C9D1DF;
+  --ink-mid: #9CA7BC;
+  --ink-dim: #8894AA;
+
+  /* ── 台本内容墨色 ── */
+  --ink-orig:    #AEBACD;
+  --ink-trans:   #EDF1F7;
+  --ink-speaker: #DFA85E;
+  --spine-orig:  #3A4458;
+
+  /* ── 单一强调色 ── */
+  --accent:            #63A8FF;
+  --accent-fill:       #2B5EA3;
+  --accent-fill-hover: #366DB8;
+  --accent-soft:       rgba(99, 168, 255, 0.14);
+  --accent-border:     rgba(99, 168, 255, 0.36);
+  --focus-ring:        #9ECAFF;
+
+  /* ── 前景反色配对 ── */
+  --fg-on-primary:       #FFFFFF;
+  --fg-on-primary-hover: #FFFFFF;
+  --fg-on-danger:        #0D1016;
+  --fg-on-warning:       #0D1016;
+  --fg-on-approved:      #071710;
+
+  /* ── 状态四态 ── */
+  --st-todo:     #8894AA;  --st-todo-bg:     rgba(136, 148, 170, 0.14); --st-todo-bd:     rgba(136, 148, 170, 0.28);
+  --st-pending:  #E0B046;  --st-pending-bg:  rgba(224, 176, 70, 0.14);  --st-pending-bd:  rgba(224, 176, 70, 0.30);
+  --st-issue:    #F07B60;  --st-issue-bg:    rgba(240, 123, 96, 0.15);  --st-issue-bd:    rgba(240, 123, 96, 0.34);
+  --st-approved: #4EBA8E;  --st-approved-bg: rgba(78, 186, 142, 0.14);  --st-approved-bd: rgba(78, 186, 142, 0.30);
+
+  /* ── 控制符 / 术语 / 差异 / 覆盖 / 背景层 ── */
+  --token-bg:    rgba(210, 224, 245, 0.09);
+  --token-ink:   #A2AFC4;
+  --term-line:   rgba(99, 168, 255, 0.58);
+  --term-block:  rgba(45, 212, 191, 0.48);
+  --term-tint:   rgba(45, 212, 191, 0.24);
+  --term-tint-hover: rgba(45, 212, 191, 0.36);
+  --term-tint-1: rgba(129, 140, 248, 0.25);
+  --term-tint-1-hover: rgba(129, 140, 248, 0.37);
+  --term-tint-2: rgba(244, 114, 182, 0.24);
+  --term-tint-2-hover: rgba(244, 114, 182, 0.36);
+  --diff-del:    #F07B60;
+  --diff-add:    #4EBA8E;
+  --ov-hover:    rgba(255, 255, 255, 0.05);
+  --ov-press:    rgba(0, 0, 0, 0.24);
+  --ov-scrim:    rgba(6, 8, 13, 0.64);
+  --scroll-thumb:       rgba(170, 184, 208, 0.22);
+  --scroll-thumb-hover: rgba(170, 184, 208, 0.38);
+  --bg-veil-color:      #0D1016;
+  --bg-veil-opacity:    0.85;
+  --manuscript-alpha:   1;
+
+  /* ── GoldenDict 词典适应层变量（暗色主题） ── */
+  --dict-base-size:     15px;
+  --dict-body-font:     "Noto Serif CJK JP","Yu Mincho","Hiragino Mincho ProN","MS Mincho",serif;
+  --dict-head-font:     "Noto Sans CJK JP","Yu Gothic","Meiryo","Hiragino Kaku Gothic ProN",sans-serif;
+  --dict-text:          var(--ink-hi);
+  --dict-accent:        var(--accent);
+  --dict-ink:           #EDF2F7;
+  --dict-paper:         #131722;
+  --dict-surface:       #1B2130;
+  --dict-surface-soft:  #232A3C;
+  --dict-surface-strong:#2C354A;
+  --dict-border:        #47526B;
+  --dict-muted:         #A4B0C6;
+  --dict-lift:          #FFFFFF;
+  --dict-lift-amt:      60%;
+  --dict-drop:          #2B2622;
+  --dict-drop-amt:      0%;
+
+  /* ── 字体栈 ── */
+  --font-ui: "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", "Consolas", monospace;
+  --font-orig: "Hiragino Sans", "Yu Gothic UI", "Noto Sans JP", "Meiryo", sans-serif;
+  --font-trans: "Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei", sans-serif;
+
+  /* ── 字阶（严格 ≥ 12px，杜绝 10/11px 微字） ── */
+  --fs-caption: 12px;
+  --fs-body:    14px;
+  --fs-lead:    15px;
+  --fs-h3:      17px;
+  --fs-h2:      20px;
+  --fs-h1:      26px;
+
+  /* ── 间距 ── */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+
+  /* ── 圆角 ── */
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-pill: 999px;
+
+  /* ── 尺寸、热区与层级 ── */
+  --hit-min: 40px;
+  --hit-visual: 30px;
+  --topbar-h: 44px;
+  --statusbar-h: 28px;
+  --row-gap: 12px;
+  --row-pad-y: 12px;
+  --z-drawer:  40;
+  --z-popover: 60;
+  --z-palette: 80;
+  --z-modal:   90;
+  --z-toast:   100;
+
+  /* ── 动效与浮层微投影 ── */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-fast: 100ms;
+  --dur-base: 160ms;
+  --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.30), 0 0 0 1px var(--border-soft);
+  --shadow-modal:   0 20px 56px rgba(0, 0, 0, 0.45), 0 0 0 1px var(--border-soft);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --surface-canvas:  #F4F2EC;
+  --surface-base:    #ECE9E1;
+  --surface-panel:   #FCFBF8;
+  --surface-raised:  #E5E1D8;
+  --surface-overlay: #FFFFFF;
+
+  --border-hair:   rgba(28, 34, 43, 0.09);
+  --border-soft:   rgba(28, 34, 43, 0.15);
+  --border-strong: rgba(28, 34, 43, 0.26);
+
+  --ink-hi:  #171B22;
+  --ink:     #2B3240;
+  --ink-mid: #4F5766;
+  --ink-dim: #5D6574;
+
+  --ink-orig:    #454F60;
+  --ink-trans:   #171B22;
+  --ink-speaker: #955910;
+  --spine-orig:  #C5CCD8;
+
+  --accent:            #1B5EB0;
+  --accent-fill:       #1B5EB0;
+  --accent-fill-hover: #154E94;
+  --accent-soft:       rgba(27, 94, 176, 0.10);
+  --accent-border:     rgba(27, 94, 176, 0.32);
+  --focus-ring:        #1B5EB0;
+
+  --fg-on-primary:       #FFFFFF;
+  --fg-on-primary-hover: #FFFFFF;
+  --fg-on-danger:        #FFFFFF;
+  --fg-on-warning:       #FFFFFF;
+  --fg-on-approved:      #FFFFFF;
+
+  --st-todo:     #5D6574;  --st-todo-bg:     rgba(93, 101, 116, 0.10); --st-todo-bd:     rgba(93, 101, 116, 0.24);
+  --st-pending:  #8F5E00;  --st-pending-bg:  rgba(143, 94, 0, 0.10);   --st-pending-bd:  rgba(143, 94, 0, 0.26);
+  --st-issue:    #BC3D27;  --st-issue-bg:    rgba(188, 61, 39, 0.10);  --st-issue-bd:    rgba(188, 61, 39, 0.28);
+  --st-approved: #177551;  --st-approved-bg: rgba(23, 117, 81, 0.10);  --st-approved-bd: rgba(23, 117, 81, 0.26);
+
+  --token-bg:    rgba(28, 34, 43, 0.06);
+  --token-ink:   #4B5565;
+  --term-line:   rgba(27, 94, 176, 0.50);
+  --term-block:  rgba(13, 148, 136, 0.34);
+  --term-tint:   rgba(13, 148, 136, 0.18);
+  --term-tint-hover: rgba(13, 148, 136, 0.28);
+  --term-tint-1: rgba(79, 70, 229, 0.16);
+  --term-tint-1-hover: rgba(79, 70, 229, 0.26);
+  --term-tint-2: rgba(190, 24, 93, 0.15);
+  --term-tint-2-hover: rgba(190, 24, 93, 0.25);
+  --diff-del:    #BC3D27;
+  --diff-add:    #177551;
+  --ov-hover:    rgba(23, 27, 34, 0.048);
+  --ov-press:    rgba(23, 27, 34, 0.09);
+  --ov-scrim:    rgba(23, 27, 34, 0.38);
+  --scroll-thumb:       rgba(28, 34, 43, 0.20);
+  --scroll-thumb-hover: rgba(28, 34, 43, 0.34);
+  --bg-veil-color:      #F4F2EC;
+
+  /* ── GoldenDict 词典适应层变量（浅色纸张主题） ── */
+  --dict-ink:           #292421;
+  --dict-paper:         #FCFAF6;
+  --dict-surface:       #FFFDF9;
+  --dict-surface-soft:  #F4EFE9;
+  --dict-surface-strong:#E6DDD4;
+  --dict-border:        #D3C8BE;
+  --dict-muted:         #6F625B;
+  --dict-lift-amt:      0%;
+  --dict-drop-amt:      55%;
+}
+
+:root[data-theme="bw"] {
+  color-scheme: dark;
+  --surface-canvas:  #1F1F1F;
+  --surface-base:    #252525;
+  --surface-panel:   #2C2C2C;
+  --surface-raised:  #343434;
+  --surface-overlay: #3C3C3C;
+
+  --border-hair:   rgba(255, 255, 255, 0.09);
+  --border-soft:   rgba(255, 255, 255, 0.15);
+  --border-strong: rgba(255, 255, 255, 0.28);
+
+  --ink-hi:  #FFFFFF;
+  --ink:     #DFDFDF;
+  --ink-mid: #B2B2B2;
+  --ink-dim: #9A9A9A;
+
+  --ink-orig:    #C8C8C8;
+  --ink-trans:   #F5F5F5;
+  --ink-speaker: #FFFFFF;
+  --spine-orig:  #525252;
+
+  --accent:            #EDEDED;
+  --accent-fill:       #EDEDED;
+  --accent-fill-hover: #D6D6D6;
+  --accent-soft:       rgba(255, 255, 255, 0.13);
+  --accent-border:     rgba(255, 255, 255, 0.40);
+  --focus-ring:        #FFFFFF;
+
+  --fg-on-primary:       #1F1F1F;
+  --fg-on-primary-hover: #1F1F1F;
+  --fg-on-danger:        #1F1F1F;
+  --fg-on-warning:       #1F1F1F;
+  --fg-on-approved:      #1F1F1F;
+
+  --st-todo:     #A0A0A0;  --st-todo-bg:     rgba(160, 160, 160, 0.14); --st-todo-bd:     rgba(160, 160, 160, 0.30);
+  --st-pending:  #BCBCBC;  --st-pending-bg:  rgba(188, 188, 188, 0.16); --st-pending-bd:  rgba(188, 188, 188, 0.34);
+  --st-issue:    #E4E4E4;  --st-issue-bg:    rgba(228, 228, 228, 0.18); --st-issue-bd:    rgba(228, 228, 228, 0.42);
+  --st-approved: #FFFFFF;  --st-approved-bg: rgba(255, 255, 255, 0.20); --st-approved-bd: rgba(255, 255, 255, 0.46);
+
+  --token-bg:    rgba(255, 255, 255, 0.10);
+  --token-ink:   #D4D4D4;
+  --term-line:   rgba(255, 255, 255, 0.58);
+  --term-block:  rgba(255, 255, 255, 0.44);
+  --term-tint:   rgba(255, 255, 255, 0.24);
+  --term-tint-hover: rgba(255, 255, 255, 0.34);
+  --term-tint-1: rgba(255, 255, 255, 0.11);
+  --term-tint-1-hover: rgba(255, 255, 255, 0.20);
+  --term-tint-2: rgba(255, 255, 255, 0.32);
+  --term-tint-2-hover: rgba(255, 255, 255, 0.42);
+  --diff-del:    #BDBDBD;
+  --diff-add:    #FFFFFF;
+  --ov-hover:    rgba(255, 255, 255, 0.055);
+  --ov-press:    rgba(0, 0, 0, 0.18);
+  --ov-scrim:    rgba(0, 0, 0, 0.60);
+  --scroll-thumb:       rgba(255, 255, 255, 0.22);
+  --scroll-thumb-hover: rgba(255, 255, 255, 0.38);
+  --bg-veil-color:      #1F1F1F;
+
+  /* ── GoldenDict 词典适应层变量（黑白高对比主题） ── */
+  --dict-ink:           #F0F0F0;
+  --dict-paper:         #202020;
+  --dict-surface:       #292929;
+  --dict-surface-soft:  #333333;
+  --dict-surface-strong:#414141;
+  --dict-border:        #606060;
+  --dict-muted:         #B2B2B2;
+  --dict-lift-amt:      60%;
+  --dict-drop-amt:      0%;
+}
+
+:root[data-density="compact"] {
+  --row-gap: 6px;
+  --row-pad-y: 8px;
+}
+
+:root[data-density="loose"] {
+  --row-gap: 20px;
+  --row-pad-y: 16px;
+}

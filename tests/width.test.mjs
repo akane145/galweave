@@ -8,8 +8,9 @@ import {
   charWidth, visualWidth, formatWidth,
   widthLevel, formatWidthTitle, normalizeWidthLimit,
   suggestBreak,
+  wrapTextByWidth,
   WIDTH_LIMIT_MIN, WIDTH_LIMIT_MAX, WIDTH_LIMIT_DEFAULT,
-} from '../src/width.js';
+} from '../src/core/width.js';
 
 /* ---------------- 字符宽度 ---------------- */
 
@@ -153,4 +154,95 @@ test('suggestBreak: at 与实际切分一致（供调用方定位光标/插入�
   const r = suggestBreak(s, 10);
   assert.equal(s.slice(0, r.at), r.before);
   assert.equal(s.slice(r.at), r.after);
+});
+
+/* ---------------- 对话框折行预览 ---------------- */
+
+test('wrapTextByWidth: 空字符串返回空数组', () => {
+  assert.deepEqual(wrapTextByWidth('', 30), []);
+  assert.deepEqual(wrapTextByWidth(null, 30), []);
+  assert.deepEqual(wrapTextByWidth('', 0), []);
+});
+
+test('wrapTextByWidth: 显式换行切分（真实换行 / 字面量 \\n / <r> / [r] / [n]）', () => {
+  assert.deepEqual(
+    wrapTextByWidth('第一行\n第二行\\n第三行<r>第四行[r]第五行[n]第六行', 30),
+    [
+      { text: '第一行', width: 3, over: false },
+      { text: '第二行', width: 3, over: false },
+      { text: '第三行', width: 3, over: false },
+      { text: '第四行', width: 3, over: false },
+      { text: '第五行', width: 3, over: false },
+      { text: '第六行', width: 3, over: false },
+    ]
+  );
+  // 连续显式换行保留中间空行
+  assert.deepEqual(
+    wrapTextByWidth('甲\n\n乙', 10),
+    [
+      { text: '甲', width: 1, over: false },
+      { text: '', width: 0, over: false },
+      { text: '乙', width: 1, over: false },
+    ]
+  );
+});
+
+test('wrapTextByWidth: 按全角等效宽度软折行（含半角混排）', () => {
+  assert.deepEqual(
+    wrapTextByWidth('一二三四五六七', 4),
+    [
+      { text: '一二三四', width: 4, over: false },
+      { text: '五六七', width: 3, over: false },
+    ]
+  );
+  // 4 个半角 = 2 个全角字位，加 2 个全角 = 4
+  assert.deepEqual(
+    wrapTextByWidth('abcd你好世界', 4),
+    [
+      { text: 'abcd你好', width: 4, over: false },
+      { text: '世界', width: 2, over: false },
+    ]
+  );
+});
+
+test('wrapTextByWidth: 控制符不计宽且不被拆断', () => {
+  assert.deepEqual(
+    wrapTextByWidth('一二[np]三%p10;四五', 4),
+    [
+      { text: '一二[np]三%p10;四', width: 4, over: false },
+      { text: '五', width: 1, over: false },
+    ]
+  );
+  // 零宽控制字符同样不计宽
+  assert.deepEqual(
+    wrapTextByWidth('一二\u200B三四五', 4),
+    [
+      { text: '一二\u200B三四', width: 4, over: false },
+      { text: '五', width: 1, over: false },
+    ]
+  );
+});
+
+test('wrapTextByWidth: limit <= 0 时仅按显式换行分段，不做软折行', () => {
+  assert.deepEqual(
+    wrapTextByWidth('这是一段很长的第一行[r]第二行', 0),
+    [
+      { text: '这是一段很长的第一行', width: 10, over: false },
+      { text: '第二行', width: 3, over: false },
+    ]
+  );
+  assert.deepEqual(
+    wrapTextByWidth('一二三四五', -5),
+    [{ text: '一二三四五', width: 5, over: false }]
+  );
+});
+
+test('wrapTextByWidth: 单字即超限时标记 over = true', () => {
+  assert.deepEqual(
+    wrapTextByWidth('一二', 0.5),
+    [
+      { text: '一', width: 1, over: true },
+      { text: '二', width: 1, over: true },
+    ]
+  );
 });

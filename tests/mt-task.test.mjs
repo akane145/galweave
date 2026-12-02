@@ -13,7 +13,7 @@ import {
   createTask, isStopped, beginRow, markDone, markFailed, markEdited, settleStale,
   requestStop, stateOf, pendingIndexes, retryIndexes, failureList,
   summarize, progressLabel, summaryText, retryTask, createEditTracker,
-} from '../src/mt-task.js';
+} from '../src/core/mt-task.js';
 
 test('createTask: 记录全部目标行，初始都待处理', () => {
   const t = createTask([1, 2, 3]);

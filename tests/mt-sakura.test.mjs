@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { setProviderConfig, translateText, translateTextProtected } from '../src/mt.js';
+import { setProviderConfig, translateText, translateTextProtected } from '../src/core/mt.js';
 
 async function withSakuraEnv(fetchImpl, fn, config = {}){
   const store = new Map();

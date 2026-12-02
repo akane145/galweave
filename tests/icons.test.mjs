@@ -1,27 +1,38 @@
-import test from 'node:test';
+// tests/icons.test.mjs — 校验所有组件引用的 Lucide 图标均已在 icons.js 注册
+
+import { readdir, readFile } from 'node:fs/promises';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { iconMarkup, rowStatusIcon } from '../src/icons.js';
+import { hasIcon, ICON_PATHS } from '../src/ui/primitives/icons.js';
 
-test('行状态映射保持四种不同形状，未知状态降为未翻译', () => {
-  assert.deepEqual(['todo', 'pending', 'issue', 'approved'].map(rowStatusIcon), ['circle', 'pending', 'warning', 'check']);
-  assert.equal(rowStatusIcon(null), 'circle');
-  assert.equal(rowStatusIcon('unrecognized'), 'circle');
-});
-
-test('图标字符串只能引用固定本地 symbol，拒绝注入内容', () => {
-  assert.equal(iconMarkup('book'), '<svg class="icon" aria-hidden="true" focusable="false"><use href="#i-book"/></svg>');
-  for (const key of ['"/><script>alert(1)</script>', '__proto__', 'toString', '#i-book', '', null]) {
-    assert.throws(() => iconMarkup(key), RangeError);
+async function collectSvelte(dir) {
+  const out = [];
+  for (const ent of await readdir(dir, { withFileTypes: true })) {
+    const url = new URL(ent.name + (ent.isDirectory() ? '/' : ''), dir);
+    if (ent.isDirectory()) out.push(...(await collectSvelte(url)));
+    else if (ent.name.endsWith('.svelte')) out.push(url);
   }
-});
+  return out;
+}
 
-test('所有允许图标与必备操作图标在离线 sprite 中定义', async () => {
-  const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
-  const names = ['import', 'save', 'save-all', 'export', 'undo', 'redo', 'search', 'replace', 'book', 'pen', 'check', 'warning', 'close', 'panel-collapse', 'more', 'plus', 'return-to-editor', 'circle', 'pending'];
-  for (const name of names) {
-    assert.ok(iconMarkup(name).includes('#i-' + name));
-    assert.match(html, new RegExp(`<symbol id="i-${name}" viewBox="0 0 24 24">`));
-    assert.equal(html.split(`id="i-${name}"`).length - 1, 1);
+test('所有 Svelte 组件中静态引用的 Icon name 均存在且非空', async () => {
+  assert.ok(Object.keys(ICON_PATHS).length >= 25, '核心图标集已注册');
+  const files = await collectSvelte(new URL('../src/', import.meta.url));
+  const missing = [];
+
+  for (const url of files) {
+    const code = await readFile(url, 'utf8');
+    for (const m of code.matchAll(/<Icon\s+[^>]*name="([a-z0-9-]+)"/g)) {
+      if (!hasIcon(m[1])) {
+        missing.push(`${url.pathname.split('/src/')[1]}: ${m[1]}`);
+      }
+    }
+    for (const m of code.matchAll(/icon:\s*'([a-z0-9-]+)'/g)) {
+      if (!hasIcon(m[1])) {
+        missing.push(`${url.pathname.split('/src/')[1]}: ${m[1]}`);
+      }
+    }
   }
+
+  assert.deepEqual(missing, [], `存在未注册图标: ${missing.join(', ')}`);
 });

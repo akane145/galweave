@@ -9,7 +9,7 @@ import {
   detect,
   renderReport,
   restore,
-} from '../src/recognize.js';
+} from '../src/core/recognize.js';
 import {
   canonicalizeDocument,
   canonicalizeProfile,
@@ -22,7 +22,7 @@ import {
   restoreProtectedTokens,
   serializeDocument,
   tokenizeInline,
-} from '../src/universal-parser.js';
+} from '../src/core/universal-parser.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const testWithSamples = (name, fn) => test(name, { skip: !existsSync(resolve(root, 'test text', '新建 文本文档.txt')) ? '需要本地测试文本（不随源码分发）' : false }, fn);

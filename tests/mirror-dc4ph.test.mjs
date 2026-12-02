@@ -14,7 +14,7 @@ import {
   canonicalize,
   detect,
   restore,
-} from '../src/recognize.js';
+} from '../src/core/recognize.js';
 import {
   canonicalizeDocument,
   canonicalizeProfile,
@@ -24,8 +24,8 @@ import {
   restoreCanonicalDocument,
   restoreProfile,
   serializeDocument,
-} from '../src/universal-parser.js';
-import { buildExport, computeDone, mergeSavedState, parseFile, setParseConf } from '../src/parsers.js';
+} from '../src/core/universal-parser.js';
+import { buildExport, computeDone, mergeSavedState, parseFile, setParseConf } from '../src/core/parsers.js';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const sampleDir = resolve(root, 'test text/dc4ph');
 const files = (existsSync(sampleDir) ? readdirSync(sampleDir) : [])

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 
 import {
   makeMarker, parseMarker, sealMarker, shouldOfferRecovery, recoveryMessage, newSessionId,
-} from '../src/recovery.js';
+} from '../src/core/recovery.js';
 
 test('makeMarker: 归一化字段，startedAt 非法时回退当前时间', () => {
   const m = makeMarker({ sessionId: 'S1', startedAt: 1000, doc: 'a.ks', path: 'C:/x/a.ks' });

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {
   HISTORY_LIMIT, HISTORY_SOURCES, describeHistorySource, normalizeWord,
   makeEntry, pushHistory, normalizeHistory, removeFromHistory,
-} from '../src/dict-history.js';
+} from '../src/core/dict-history.js';
 
 test('normalizeWord: 去空白，null/undefined 安全', () => {
   assert.equal(normalizeWord('  食べる '), '食べる');

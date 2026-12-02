@@ -8,7 +8,7 @@ import {
   splitFrontmatter, parseFrontmatterTerms, parseBodyPairs, parseTable, parseWikilinks,
   parseNote, mergeNotes,
   MAX_TERM_SRC_LEN, SRC_TABLE, SRC_LIST, SRC_LINK,
-} from '../src/obsidian-import.js';
+} from '../src/core/obsidian-import.js';
 
 /* ---------------- frontmatter ---------------- */
 

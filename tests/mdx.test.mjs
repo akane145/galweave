@@ -4,9 +4,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deflateSync } from 'node:zlib';
 
-import fsShim, { registerBuffer, unregisterBuffer } from '../src/node-shims/fs.js';
-import zlibShim from '../src/node-shims/zlib.js';
-import assertShim from '../src/node-shims/assert.js';
+import fsShim, { registerBuffer, unregisterBuffer } from '../src/core/node-shims/fs.js';
+import zlibShim from '../src/core/node-shims/zlib.js';
+import assertShim from '../src/core/node-shims/assert.js';
 import { sanitizeMdxHtml, sanitizeCss, extractCssUrls, hydrateCssUrls,
   buildMdxResults, createMdxProvider, createPathMdxProvider,
   createTauriMdxProvider, createTauriMdd, mddPartPaths, createCompositeMdd,
@@ -14,8 +14,8 @@ import { sanitizeMdxHtml, sanitizeCss, extractCssUrls, hydrateCssUrls,
   extractHtmlHeadword, displayHeadword, cleanGaijiMarkers, unifyCssFontSize,
   htmlToPlainText, decodeHtmlEntities,
   normalizeDictionaryColors, scopeDictionaryCss, normalizeDictionaryCss,
-  mimeFromExt, srcToResourceKey, isMddResourceSrc, isEntryLink, isSoundLink, linkTarget } from '../src/mdx.js';
-import { base64ToArrayBuffer } from '../src/fs.js';
+  mimeFromExt, srcToResourceKey, isMddResourceSrc, isEntryLink, isSoundLink, linkTarget } from '../src/core/mdx.js';
+import { base64ToArrayBuffer } from '../src/core/fs.js';
 
 /* ---------------- 词条交互纯逻辑 ---------------- */
 

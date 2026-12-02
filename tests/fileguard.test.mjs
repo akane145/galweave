@@ -9,7 +9,7 @@ import {
   VERDICTS, CONFLICT_ACTIONS,
   normalizeStat, sameStat, compareStat,
   conflictMessage, conflictChoices, describeWriteResult,
-} from '../src/fileguard.js';
+} from '../src/core/fileguard.js';
 
 const stat = (o = {}) => ({ exists: true, size: 100, mtimeMs: 1000, hash: 'abc', ...o });
 

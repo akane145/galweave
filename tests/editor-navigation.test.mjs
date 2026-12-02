@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { editorKeyAction, selectionFor, reviewQueue, nextInQueue, issueCategoryCounts, ISSUE_CATEGORIES } from '../src/editor-navigation.js';
+import { editorKeyAction, selectionFor, reviewQueue, nextInQueue, issueCategoryCounts, ISSUE_CATEGORIES } from '../src/core/editor-navigation.js';
 
 test('IME confirmation and modified Enter never navigate rows', () => {
   for (const extra of [{isComposing:true}, {keyCode:229}, {ctrlKey:true}, {metaKey:true}, {altKey:true}, {shiftKey:true}]) {

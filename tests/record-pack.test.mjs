@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseFile, getParseConf, buildExport } from '../src/parsers.js';
-import { createRecordPack, readRecordPack, RECORD_PACK_MAX_BYTES } from '../src/record-pack.js';
-import { parseFormat, formatParas, migrateV1ToV2, parseFormatAny } from '../src/offline-formats.js';
+import { parseFile, getParseConf, buildExport } from '../src/core/parsers.js';
+import { createRecordPack, readRecordPack, RECORD_PACK_MAX_BYTES } from '../src/core/record-pack.js';
+import { parseFormat, formatParas, migrateV1ToV2, parseFormatAny } from '../src/core/offline-formats.js';
 
 function fixture(){
   const rawText = '☆001☆花☆こんにちは\n★001☆花☆你好\n\n☆002☆☆今日は晴れです';

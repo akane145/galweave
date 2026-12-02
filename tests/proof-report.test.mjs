@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { makePara } from '../src/parsers.js';
-import { buildProofReport } from '../src/proof-report.js';
+import { makePara } from '../src/core/parsers.js';
+import { buildProofReport } from '../src/core/proof-report.js';
 
 function row(id, text, translated){ return makePara(`☆${id}☆紬☆「${text}」`, `「${translated}」`); }
 function edit(p, before, after, at, field='translation', line=1){return {id:`c_${at}`,paraId:p.orig,line,field,before,after,at,source:'edit'};}

@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import * as tb from '../src/tabdock.js';
+import * as tb from '../src/core/tabdock.js';
 
 // 模块内部状态无法重置(没有清空 API),因此每个测试用不同路径避免相互影响。
 

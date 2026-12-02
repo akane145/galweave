@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {parseFormat, parseFormatV2, exportFormat, validateFormat, validateFormatV2, chooseFormat, BUILTIN_FORMATS, migrateV1ToV2, fragmentsFromTemplate, templateFromFragments, cloneFragments, sameFragments, isMultiline} from '../src/offline-formats.js';
+import {parseFormat, parseFormatV2, exportFormat, validateFormat, validateFormatV2, normalizeFormat, chooseFormat, chooseFormatAny, parseImportedFormatRules, BUILTIN_FORMATS, migrateV1ToV2, fragmentsFromTemplate, templateFromFragments, cloneFragments, sameFragments, isMultiline} from '../src/core/offline-formats.js';
 const rule={version:1,name:'编号配对',source:'JP[{id}] {text}',target:'CN[{id}] {text}',pairing:'id',ignore:['#']};
 test('原译分区按编号配对，只替换译文，原字符与混合换行保留',()=>{
  const raw='#meta\r\nJP[2] 二\r\nJP[1] 一\nCN[1] 旧一\nCN[2] 旧二\r\n';
@@ -24,7 +24,7 @@ test('档案校验与不可信模板拒绝，内置档案可用',()=>{
  assert.throws(()=>validateFormat({...rule,source:'{id}{text}'}));
  assert.throws(()=>validateFormat({...rule,version:99}));
  assert.throws(()=>validateFormat({...rule,source:'JP {bad}'}));
- for(const r of BUILTIN_FORMATS) assert.doesNotThrow(()=>validateFormat(r));
+ for(const r of BUILTIN_FORMATS) assert.doesNotThrow(()=>normalizeFormat(r));
 });
 test('译文结构注入、行数变更与不可写译名拒绝导出',()=>{
  const d=parseFormat('JP[1] 一\nCN[1] 旧',rule);
@@ -36,8 +36,8 @@ test('按出现顺序配对无需编号，角色名字仅回写译文侧',()=>{
  const d=parseFormat('原[甲]一\n译[乙]旧',{...rule,source:'原[{name}]{text}',target:'译[{name}]{text}',pairing:'order'});
  assert.equal(exportFormat(d,[{translation:'新',nameTr:'丙'}]),'原[甲]一\n译[丙]新');
 });
-import { buildExport } from '../src/parsers.js';
-import { formatParas } from '../src/offline-formats.js';
+import { buildExport } from '../src/core/parsers.js';
+import { formatParas } from '../src/core/offline-formats.js';
 test('编辑器原格式导出复用档案并拒绝记录重排',()=>{
  const raw='JP[1] 一\nCN[1] 旧一\nJP[2] 二\nCN[2] 旧二';
  const paras=formatParas(parseFormat(raw,rule));
@@ -73,7 +73,7 @@ test('v1→v2 迁移：单模板变成各一条 pattern，语义类型默认对�
 });
 
 test('v1→v2 迁移：所有内置档案都能迁移且不抛异常',()=>{
- for(const r of BUILTIN_FORMATS) assert.doesNotThrow(()=>migrateV1ToV2(r),r.name);
+ for(const r of BUILTIN_FORMATS) assert.doesNotThrow(()=>r.version===1?migrateV1ToV2(r):validateFormatV2(r),r.name);
 });
 
 test('v1→v2 迁移：非法 v1 档案被拒绝（与 validateFormat 同源）',()=>{
@@ -365,4 +365,121 @@ test('v2 门禁：翻译记忆/术语批量替换后仍能安全回写（不误�
  assert.equal(again.errors.length,0);
  assert.equal(again.records.length,2);
  assert.equal(again.records[0].target.values.text,'早安');
+});
+
+test('内置 ○/● 编号双行自动匹配并锁定对话外层「」括号', () => {
+ const raw = [
+  '【七々瀬】',
+  '○000010○「黎一ぃ……」',
+  '●000010●「黎一……」',
+  '',
+  '○000011○地の文',
+  '●000011●旁白',
+ ].join('\n');
+ const matched = chooseFormatAny(raw, BUILTIN_FORMATS);
+ assert.equal(matched.length, 1);
+ const paras = formatParas(matched[0]);
+ assert.equal(paras.length, 2);
+ assert.equal(paras[0].name, '七々瀬');
+ assert.equal(paras[0].hasNameSlot, false);
+ assert.equal(paras[0].brackets, true);
+ assert.equal(paras[0].done, true);
+ assert.equal(paras[1].name, '');
+ assert.equal(paras[1].hasNameSlot, false);
+ assert.equal(paras[1].brackets, false);
+ assert.equal(exportFormat(matched[0], paras), raw);
+});
+
+test('formatParas: 带译名槽的格式 hasNameSlot === true', () => {
+ const d = parseFormat('原[甲]一\n译[乙]旧', { ...rule, source: '原[{name}]{text}', target: '译[{name}]{text}', pairing: 'order' });
+ const paras = formatParas(d);
+ assert.equal(paras.length, 1);
+ assert.equal(paras[0].hasNameSlot, true);
+ assert.equal(paras[0].nameTr, '乙');
+});
+
+test('allowSourceNameWriteback: 单行共用角色名在显式开启后可编辑并原地安全写回', () => {
+ const sharedNameRule = {
+  ...BUILTIN_FORMATS.find((f) => f.version === 2),
+  name: '共用角色头（允许原地改名）',
+  allowSourceNameWriteback: true,
+ };
+ const raw = [
+  '【七々瀬】',
+  '○000010○「黎一ぃ……」',
+  '●000010●「」',
+  '',
+  '○000011○地の文',
+  '●000011●',
+ ].join('\n');
+ const doc = parseFormatV2(raw, sharedNameRule);
+ assert.equal(doc.errors.length, 0);
+ const paras = formatParas(doc);
+ assert.equal(paras[0].hasNameSlot, true);
+ assert.equal(paras[0].name, '七々瀬');
+ assert.equal(paras[0].nameTr, '七々瀬');
+ assert.equal(paras[1].hasNameSlot, false);
+
+ // 修改对话角色名与译文，同时验证空串不抹空唯一角色名
+ const out = exportFormat(doc, [
+  { nameTr: '七濑', translation: '「黎一……」' },
+  { nameTr: '', translation: '旁白译文' },
+ ]);
+ assert.equal(out, [
+  '【七濑】',
+  '○000010○「黎一ぃ……」',
+  '●000010●「黎一……」',
+  '',
+  '○000011○地の文',
+  '●000011●旁白译文',
+ ].join('\n'));
+
+ // 清空 nameTr 时保留原角色名，不抹空
+ const keepOut = exportFormat(doc, [
+  { nameTr: '', translation: '「」' },
+  { nameTr: '', translation: '' },
+ ]);
+ assert.equal(keepOut, raw);
+
+ // 若译名带入分隔符破坏原有格式边界，必须被二次解析与边界校验拦截
+ assert.throws(() => exportFormat(doc, [
+  { nameTr: '七】\n○000010○【', translation: '「黎一……」' },
+  { nameTr: '', translation: '' },
+ ]), /结构|回写校验/);
+
+ // 非法选项类型应直接报错
+ assert.throws(() => validateFormatV2({ ...sharedNameRule, allowSourceNameWriteback: 'yes' }), /原地覆盖原文角色名/);
+});
+
+test('parseImportedFormatRules: 支持单条 v2 / v1 自动迁移 / 数组与 settings 包装及安全拦截', () => {
+ const v2Rule = {
+  ...BUILTIN_FORMATS.find((f) => f.version === 2),
+  name: '导入共用头',
+  allowSourceNameWriteback: true,
+ };
+ const singleV2 = parseImportedFormatRules(JSON.stringify(v2Rule));
+ assert.equal(singleV2.rules.length, 1);
+ assert.equal(singleV2.skipped.length, 0);
+ assert.equal(singleV2.rules[0].version, 2);
+ assert.equal(singleV2.rules[0].allowSourceNameWriteback, true);
+
+ // v1 自动迁移为 v2
+ const singleV1 = parseImportedFormatRules(JSON.stringify(rule));
+ assert.equal(singleV1.rules.length, 1);
+ assert.equal(singleV1.rules[0].version, 2);
+ assert.equal(singleV1.rules[0].name, '编号配对');
+ assert.ok(Array.isArray(singleV1.rules[0].sourcePatterns));
+
+ // 数组 + settings 包装对象（含一条损坏规则时跳过损坏并保留有效规则）
+ const wrapped = parseImportedFormatRules(JSON.stringify({
+  offlineFormats: [rule, { version: 2, name: '坏规则' }, v2Rule],
+ }));
+ assert.equal(wrapped.rules.length, 2);
+ assert.equal(wrapped.skipped.length, 1);
+
+ // 拦截非法 JSON、原型污染及空输入
+ assert.throws(() => parseImportedFormatRules(''), /为空/);
+ assert.throws(() => parseImportedFormatRules('{bad json'), /合法的 JSON/);
+ assert.throws(() => parseImportedFormatRules('{"__proto__":{},"version":1}'), /不安全字段/);
+ assert.throws(() => parseImportedFormatRules(JSON.stringify({ version: 2, name: '空规则', pairing: 'order', ignore: [] })), /译文布局/);
 });
