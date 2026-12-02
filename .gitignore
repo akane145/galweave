@@ -1,88 +1,31 @@
 # 依赖与构建产物
 node_modules/
 dist/
+dist-no-mt/
 dist-single/
 
 # Tauri / Rust
 src-tauri/target/
 src-tauri/gen/
-
-# 运行时数据(术语表/设置/进度备份目录,不入库)
-glossary.json
-settings.json
-.galweave/
-
-# 打包产物与发布目录
-发布包/
-git上传/
-release-v*/
-.release-restore/
-.release-verify/
-.zcode/
-.mimosa/
-
-# 第三方参考源码(LunaTranslator / GoldenDict,仅本地对照,不入库)
-LunaTranslator-main/
-goldendict-master/
-
-# 本地真实词典/样例游戏脚本(可能受版权保护,不入库)
-JPdict/
-*.mdx
-*.mdd
-*.ks.txt
-magaru_*.txt
-旮旯给木翻译工具.html
-翻译工具说明.md
-
-# 一次性恢复/调试脚本
-scripts/_dbg_*.ps1
-scripts/leveldb_*.ps1
-scripts/recover_*.ps1
-scripts/snappy_*.ps1
-
-# 临时
-*.bak
-.DS_Store
-*.log
-
-# Superdesign 临时文件(设计过程产物,不入库)
-.superdesign/tmp/
-
-# 本地任务、截图与个人资料
-.shots/
-.superdesign/
-.workbuddy/
-MEMORY.md
-# 任务过程记录保留在本地；长期结论写入 docs/，不再上传执行日志。
-tasks/
-.codex/
-.commandcode/
-.zcodeignore
-obsidian-export.json
-test text/dc4ph/
-vscode-extension/.mimosa/
-vscode-extension/dist/
-
-# 测试文本仅保留在本地
-test text/
-
-# 浏览器自检产物(Playwright MCP 的快照/截图,不入库)
-.playwright-mcp/
-
-# 已归档的建议书与个人排障/临时界面验证工具（本地保留）
-Galweave_Improvement_Suggestions.md
-Galweave_改造规划.md
-scripts/check-lock.ps1
-scripts/gen-icon.mjs
-scripts/extract-ico256.mjs
-scripts/ui-shots.mjs
-scripts/ui-polish-check.mjs
-scripts/fixtures/
-
-# 当前只发布 Windows NSIS/MSI，不追踪移动端和 Store 生成图标。
 src-tauri/icons/android/
 src-tauri/icons/ios/
 src-tauri/icons/Square*Logo.png
 src-tauri/icons/StoreLogo.png
 
-dist-no-mt/
+# 本地运行数据与用户配置
+.galweave/
+glossary.json
+settings.json
+obsidian-export.json
+
+# 本地词典、样本脚本与发布目录
+*.mdx
+*.mdd
+release-v*/
+
+# 临时文件与本地记录
+*.bak
+*.log
+.DS_Store
+Thumbs.db
+tasks/
