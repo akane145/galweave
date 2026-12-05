@@ -1,4 +1,5 @@
 <script>
+  import { shortcutHint } from '../../state/app-commands.js';
   import { documentsStore } from '../../state/documents.svelte.js';
   import {
     approveAndContinue,
@@ -71,7 +72,7 @@
     <div class="actions">
       <Button size="sm" variant="ghost" disabled={!overview.queue.length} onclick={() => jumpProofQueue(-1)}>上一条</Button>
       <Button size="sm" variant="ghost" disabled={!overview.queue.length || !hasActiveRow} onclick={() => holdAndNext()}>保留·下一条</Button>
-      <Button size="sm" variant="primary" disabled={!hasActiveRow} title="通过并继续 (Alt+Enter)" onclick={() => approveAndContinue()}>
+      <Button size="sm" variant="primary" disabled={!hasActiveRow} title={shortcutHint('proof.approveNext', '通过并继续')} onclick={() => approveAndContinue()}>
         <Icon name="check" size={14} /> 通过并继续
       </Button>
       <Button size="sm" busy={exporting} onclick={exportReport}>

@@ -87,7 +87,7 @@ function requireMtGuard(file, source, fragment, target) {
 describe('Phase 6 · no-mt 构建隔离', () => {
   test('实际注册的机翻命令从列表、搜索、执行和快捷键中隔离', () => {
     const source = read('src/state/app-commands.js');
-    assert.match(source, /createCommandRegistry\(\{\s*noMt:\s*IS_NO_MT\s*\}\)/);
+    assert.match(source, /createCommandRegistry\(\{\s*noMt:\s*IS_NO_MT\b/);
     // 读取生产声明的元数据，避免执行依赖 Svelte runes 的处理器。
     const { body } = parse(`<script>${source}</script>`, { modern: true }).instance.content;
     const registration = body.find((node) => node.expression?.callee?.object?.name === 'appCommands' &&
@@ -125,6 +125,7 @@ describe('Phase 6 · no-mt 构建隔离', () => {
       const { title, normalizedShortcuts } = normal.get(id);
       assert.ok(normal.search(title).some((entry) => entry.id === id));
       assert.ok(!noMt.search(title).some((entry) => entry.id === id));
+      assert.equal(noMt.shortcutLabel(id), '');
       assert.equal(noMt.execute(id).ok, false, id);
       for (const shortcut of normalizedShortcuts) {
         const parts = shortcut.split('+');
@@ -151,7 +152,6 @@ describe('Phase 6 · no-mt 构建隔离', () => {
     ['settings/SettingsModal.svelte', /<MtConfigSection\b/g, /!IS_NO_MT\s*\?\s*\[\{\s*id:\s*'mt'/],
     ['settings/MtConfigSection.svelte', /(?:options=\{providers\}|onclick=\{(?:loadConfigs|probePorts|fetchModels|save|testTranslation)\})/g],
     ['workbench/MtTaskTab.svelte', /(?:options=\{engines\}|onclick=\{(?:stopBatchMt|openSettings)\}|launch\((?:startBatchMt|retryFailedMt)\))/g],
-    ['settings/IntegrationsSection.svelte', null, /!IS_NO_MT\s*\?\s*\[\['Ctrl\+Enter',\s*'单行机翻'\]\]\s*:\s*\[\]/],
   ];
   for (const [relativeFile, targets, conditionalEntry] of surfaces) {
     test(`${relativeFile} 条件裁剪机翻入口`, () => {
@@ -166,6 +166,11 @@ describe('Phase 6 · no-mt 构建隔离', () => {
       if (conditionalEntry) assert.match(source, conditionalEntry, `${file}: 机翻菜单或快捷键入口须按构建模式裁剪`);
     });
   }
+
+  test('快捷键设置使用过滤后的命令列表，外部联动跳转到快捷键设置', () => {
+    assert.match(read('src/ui/settings/ShortcutsSection.svelte'), /appCommands\.list\(\)/);
+    assert.match(read('src/ui/settings/IntegrationsSection.svelte'), /workspace\.settingsSection = 'shortcuts'/);
+  });
 });
 
 describe('Phase 6 · 旧版数据兼容', () => {

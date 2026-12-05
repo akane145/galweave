@@ -1,6 +1,7 @@
 <script>
   import { untrack } from 'svelte';
   import { loadFamily } from '../../core/fontloader.js';
+  import { appCommands } from '../../state/app-commands.js';
   import { saveAnkiConfig } from '../../state/dict.svelte.js';
   import { IS_NO_MT } from '../../state/mt.svelte.js';
   import { settingsStore } from '../../state/settings.svelte.js';
@@ -12,6 +13,7 @@
   import IntegrationsSection from './IntegrationsSection.svelte';
   import MtConfigSection from './MtConfigSection.svelte';
   import QaRulesSection from './QaRulesSection.svelte';
+  import ShortcutsSection from './ShortcutsSection.svelte';
   import TypographySection from './TypographySection.svelte';
 
   let { formatSection = undefined } = $props();
@@ -27,9 +29,11 @@
     { id: 'qa', label: '质检与标点', icon: 'shield' },
     ...(!IS_NO_MT ? [{ id: 'mt', label: '机器翻译', icon: 'sparkles' }] : []),
     { id: 'format', label: '格式向导', icon: 'wand' },
+    { id: 'shortcuts', label: '快捷键', icon: 'command' },
     { id: 'integrations', label: '外部联动', icon: 'link' },
   ];
   const active = $derived(categories.find(({ id }) => id === workspace.settingsSection) || categories[0]);
+  const keymapInvalid = $derived(appCommands.resolveKeymap(settingsStore.current.keymap).errors.length > 0);
 
   $effect(() => {
     if (!workspace.settingsOpen) return;
@@ -71,7 +75,7 @@
   }
 
   async function handleSave() {
-    if (!ready || saving || sectionBusy) return;
+    if (!ready || saving || sectionBusy || keymapInvalid) return;
     saving = true;
     try {
       const committed = await settingsStore.commit();
@@ -111,6 +115,8 @@
           {#if !formatSection}<p class="note">格式向导暂不可用。</p>{/if}
         {:else if active.id === 'integrations'}
           <IntegrationsSection />
+        {:else if active.id === 'shortcuts'}
+          <ShortcutsSection />
         {/if}
         {#if !IS_NO_MT}
           <div hidden={active.id !== 'mt'}>
@@ -125,10 +131,10 @@
 
   {#snippet footer()}
     <div class="footer">
-      <p class="note">外观、字体与背景修改实时预览，取消将完整回滚</p>
+      <p class="note" role="status">{keymapInvalid ? '请先在快捷键分区解决绑定错误。' : '外观与快捷键支持实时预览，取消将完整回滚'}</p>
       <div class="actions">
         <Button size="sm" variant="ghost" disabled={saving || sectionBusy} onclick={handleCancel}>取消并回滚</Button>
-        <Button size="sm" variant="primary" busy={saving} disabled={!ready || sectionBusy} onclick={handleSave}>保存生效</Button>
+        <Button size="sm" variant="primary" busy={saving} disabled={!ready || sectionBusy || keymapInvalid} onclick={handleSave}>保存生效</Button>
       </div>
     </div>
   {/snippet}

@@ -4,6 +4,10 @@
 // 顶栏按钮、右键菜单、快捷键监听、全局命令面板（Ctrl+K / Ctrl+Shift+P）共用唯一命令源。
 // 无机翻构建（noMt: true）自动过滤所有 noMtHidden 命令，避免界面与快捷键残留。
 
+import { defaultKeymap, eventToShortcut, formatShortcut, isPlainTextShortcut, normalizeShortcut, resolveKeymap } from '../core/keymap.js';
+
+export { eventToShortcut, normalizeShortcut };
+
 export function normalizeQuery(s) {
   return String(s ?? '').toLowerCase().replace(/\s+/g, '');
 }
@@ -31,43 +35,6 @@ export function fuzzyScore(query, text) {
   return qi === q.length ? score : -1;
 }
 
-/** 将快捷键字符串标准化为 canonical chord，例如 "Ctrl+Shift+P" -> "ctrl+shift+p" */
-export function normalizeShortcut(chord) {
-  if (!chord) return '';
-  const parts = String(chord)
-    .split('+')
-    .map((p) => p.trim().toLowerCase())
-    .filter(Boolean);
-  if (!parts.length) return '';
-  const mods = new Set();
-  let key = '';
-  for (const p of parts) {
-    if (p === 'ctrl' || p === 'control' || p === 'cmd' || p === 'meta' || p === 'mod') mods.add('ctrl');
-    else if (p === 'alt' || p === 'option') mods.add('alt');
-    else if (p === 'shift') mods.add('shift');
-    else key = p;
-  }
-  const ordered = [];
-  if (mods.has('ctrl')) ordered.push('ctrl');
-  if (mods.has('alt')) ordered.push('alt');
-  if (mods.has('shift')) ordered.push('shift');
-  if (key) ordered.push(key);
-  return ordered.join('+');
-}
-
-/** 从 KeyboardEvent 提取标准化组合键（IME 组合期返回空串） */
-export function eventToShortcut(e) {
-  if (!e || e.isComposing || e.keyCode === 229) return '';
-  const rawKey = String(e.key || '').toLowerCase();
-  if (!rawKey || ['control', 'shift', 'alt', 'meta'].includes(rawKey)) return '';
-  const parts = [];
-  if (e.ctrlKey || e.metaKey) parts.push('ctrl');
-  if (e.altKey) parts.push('alt');
-  if (e.shiftKey) parts.push('shift');
-  parts.push(rawKey === ' ' ? 'space' : rawKey);
-  return parts.join('+');
-}
-
 /**
  * 创建命令注册中心。
  * @param {{ noMt?: boolean }} [opts]
@@ -78,6 +45,21 @@ export function createCommandRegistry(opts = {}) {
   const map = new Map();
   /** @type {string[]} */
   const order = [];
+  const defaults = defaultKeymap();
+  let lastConfig;
+  let active;
+
+  function activeKeymap() {
+    const config = opts.getKeymap?.() ?? defaults;
+    if (config !== lastConfig) {
+      const resolved = resolveKeymap(map.values(), config);
+      const committed = opts.getCommittedKeymap?.() ?? defaults;
+      active = resolved.errors.length ? resolveKeymap(map.values(), committed) : resolved;
+      if (active.errors.length) active = resolveKeymap(map.values(), defaults);
+      lastConfig = config;
+    }
+    return active;
+  }
 
   function isVisible(cmd, ctx) {
     if (!cmd) return false;
@@ -105,12 +87,14 @@ export function createCommandRegistry(opts = {}) {
       const entry = {
         ...cmd,
         group: cmd.group || '通用',
+        scope: cmd.scope || 'global',
         shortcuts,
         normalizedShortcuts: shortcuts.map(normalizeShortcut).filter(Boolean),
         keywords: Array.isArray(cmd.keywords) ? cmd.keywords : [],
       };
       if (!map.has(entry.id)) order.push(entry.id);
       map.set(entry.id, entry);
+      lastConfig = undefined;
       return entry;
     },
 
@@ -122,14 +106,28 @@ export function createCommandRegistry(opts = {}) {
       return map.get(id) || null;
     },
 
+    definitions() {
+      return [...map.values()];
+    },
+
+    resolveKeymap(config) {
+      return resolveKeymap(map.values(), config);
+    },
+
+    shortcutLabel(id) {
+      return noMt && map.get(id)?.noMtHidden ? '' : activeKeymap().shortcutLabel(id);
+    },
+
     list(ctx = {}) {
+      const keymap = activeKeymap();
       const out = [];
       for (const id of order) {
         const cmd = map.get(id);
         if (!isVisible(cmd, ctx)) continue;
         out.push({
           ...cmd,
-          enabled: isEnabled(cmd, ctx),
+          shortcuts: (keymap.bindings.get(id) || []).map(formatShortcut),
+          enabled: (cmd.scope === 'global' || cmd.scope === ctx.scope) && isEnabled(cmd, ctx),
         });
       }
       return out;
@@ -138,17 +136,16 @@ export function createCommandRegistry(opts = {}) {
     search(query, ctx = {}) {
       const items = this.list(ctx);
       const q = normalizeQuery(query);
-      if (!q) return items.map((c, idx) => ({ ...c, _i: idx, score: 0 }));
-
       const scored = [];
       items.forEach((cmd, idx) => {
-        const haystacks = [cmd.title, cmd.group, ...cmd.keywords];
-        let best = -1;
-        for (const h of haystacks) {
-          const s = fuzzyScore(q, h);
-          if (s > best) best = s;
+        let best = 0;
+        if (q) {
+          const haystacks = [cmd.title, cmd.group, ...cmd.keywords, ...cmd.shortcuts];
+          best = Math.max(...haystacks.map((text) => fuzzyScore(q, text)));
+          if (best < 0) return;
         }
-        if (best >= 0) scored.push({ ...cmd, _i: idx, score: best });
+        const modeBoost = cmd.modes?.includes(ctx.mode) ? 2 : 0;
+        scored.push({ ...cmd, _i: idx, score: best + modeBoost });
       });
       scored.sort((a, b) => b.score - a.score || a._i - b._i);
       return scored;
@@ -156,7 +153,7 @@ export function createCommandRegistry(opts = {}) {
 
     execute(id, ctx = {}) {
       const cmd = map.get(id);
-      if (!isEnabled(cmd, ctx)) return { ok: false, reason: cmd ? 'disabled' : 'not_found' };
+      if (!isEnabled(cmd, ctx) || (cmd.scope !== 'global' && cmd.scope !== ctx.scope)) return { ok: false, reason: cmd ? 'disabled' : 'not_found' };
       if (typeof cmd.run !== 'function') return { ok: false, reason: 'no_handler' };
       const value = cmd.run(ctx);
       return { ok: true, value };
@@ -164,17 +161,16 @@ export function createCommandRegistry(opts = {}) {
 
     /** 查找与 KeyboardEvent 匹配的可用命令（已处理事件、连按重复、IME 组合态或未授权模态跳过） */
     matchEvent(event, ctx = {}) {
-      if (!event || event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 || event.getModifierState?.('AltGraph')) return null;
+      if (!event || event.defaultPrevented) return null;
       const chord = eventToShortcut(event);
-      if (!chord) return null;
-      const modalOpen = !!ctx.modalOpen;
-      for (const id of order) {
-        const cmd = map.get(id);
-        if (!isEnabled(cmd, ctx)) continue;
-        if (modalOpen && !cmd.allowInModal) continue;
-        if (cmd.normalizedShortcuts.includes(chord)) return cmd;
-      }
-      return null;
+      const scope = ctx.scope || 'global';
+      const { tables } = activeKeymap();
+      if (!chord || !Object.hasOwn(tables, scope) ||
+        (scope === 'global' && ctx.editableTarget && isPlainTextShortcut(chord))) return null;
+      const id = tables[scope].get(chord);
+      const cmd = map.get(id);
+      if (!isEnabled(cmd, ctx) || (ctx.modalOpen && !cmd.allowInModal) || (event.repeat && !cmd.repeatable)) return null;
+      return cmd;
     },
   };
 }

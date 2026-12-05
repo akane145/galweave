@@ -2,14 +2,14 @@ import { isRecordPackJson } from './json-script.js';
 import { isPlaceholderTrans, transValue } from './parsers.js';
 import { normalizeSource, similarity } from './tm.js';
 import { canonicalizeDocument, parseDocument } from './universal-parser.js';
-import { parseScriptText } from '../services/document-codec.js';
+import { parseScriptText, unsupportedNamedScript } from '../services/document-codec.js';
 
 export const CORPUS_MAX_ENTRIES = 8000;
 
 function parseCorpusScript(rawText, sourceName) {
-  const parsed = parseScriptText(rawText);
-  if (parsed.jsonMeta) return parsed.paras;
-  if (/\.json$/i.test(sourceName)) return [];
+  const parsed = parseScriptText(rawText, [], { fileName: sourceName });
+  if (unsupportedNamedScript(sourceName, { codecMeta: parsed.codecMeta })) return [];
+  if (parsed.codecMeta) return parsed.paras;
 
   // Recognize marked pairs from other projects, including scripts with no blank separators.
   const document = parseDocument(rawText);
@@ -32,7 +32,7 @@ export function extractCorpusEntries(rawText, sourceName) {
   for (const para of parseCorpusScript(rawText, sourceName)) {
     const src = (para.content || para.name || '').trim();
     const dst = transValue(para).trim();
-    if (!src || !dst || src === dst || isPlaceholderTrans(para)) continue;
+    if (para.readOnly || !src || !dst || src === dst || isPlaceholderTrans(para)) continue;
     const key = JSON.stringify([src, dst]);
     if (seen.has(key)) continue;
     seen.add(key);

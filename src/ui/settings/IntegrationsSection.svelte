@@ -7,7 +7,7 @@
     parseResponse,
     versionRequest,
   } from '../../core/anki.js';
-  import { IS_NO_MT } from '../../state/mt.svelte.js';
+  import { workspace } from '../../state/workspace.svelte.js';
   import { pickObsidianVault, proofState } from '../../state/proof.svelte.js';
   import { settingsStore } from '../../state/settings.svelte.js';
   import Button from '../primitives/Button.svelte';
@@ -22,20 +22,6 @@
   const ankiFields = [
     { key: 'deck', label: '牌组', resultKey: 'decks' },
     { key: 'model', label: '笔记模板', resultKey: 'models' },
-  ];
-  const shortcuts = [
-    ['Ctrl+K', '命令面板'],
-    ...(!IS_NO_MT ? [['Ctrl+Enter', '单行机翻']] : []),
-    ['F2', '跳到下一未译行'],
-    ['Ctrl+D', '划词查词'],
-    ['Alt+Enter', '通过并继续'],
-    ['Alt+W', '标为有问题'],
-    ['Alt+A', '行内批注'],
-    ['Alt+K', '收入校对译注库'],
-    ['Alt+T', '替换当前行术语'],
-    ['Ctrl+B', '开关左侧项目抽屉'],
-    ['Ctrl+\\', '开关右侧语境助手'],
-    ['Ctrl+J', '开关底部工作区'],
   ];
 
   $effect(() => () => probeController?.abort());
@@ -151,21 +137,16 @@
   </div>
 
   <div class="group">
-    <h4>常用快捷键</h4>
-    <dl>
-      {#each shortcuts as [keys, action] (keys)}
-        <div><dt><kbd>{keys}</kbd></dt><dd>{action}</dd></div>
-      {/each}
-    </dl>
+    <div><Button size="sm" onclick={() => { workspace.settingsSection = 'shortcuts'; }}>查看和编辑快捷键</Button></div>
   </div>
 </div>
 
 <style>
   .section, .group { display: grid; gap: var(--sp-3); }
   .group + .group { border-top: 1px solid var(--border-soft); padding-top: var(--sp-4); }
-  h4, p, dl, dd { margin: 0; }
+  h4, p { margin: 0; }
   h4 { color: var(--ink-hi); font-size: var(--fs-body); }
-  .fields, dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
+  .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
   label { display: grid; gap: var(--sp-1); min-width: 0; }
   input {
     width: 100%;
@@ -193,20 +174,10 @@
   }
   .choices button:hover { border-color: var(--border-strong); }
   .choices button[aria-pressed='true'] { background: var(--accent-soft); border-color: var(--accent-border); color: var(--ink-hi); }
-  dl div { display: flex; gap: var(--sp-2); align-items: baseline; }
-  kbd {
-    padding: 0 var(--sp-1);
-    border: 1px solid var(--border-soft);
-    border-radius: var(--r-xs);
-    background: var(--surface-base);
-    font-family: var(--font-mono);
-    font-size: var(--fs-caption);
-    white-space: nowrap;
-  }
   .path { overflow-wrap: anywhere; }
   small { color: var(--ink-mid); font-size: var(--fs-caption); }
   .error { color: var(--st-issue); }
   @media (max-width: 560px) {
-    .fields, dl { grid-template-columns: 1fr; }
+    .fields { grid-template-columns: 1fr; }
   }
 </style>

@@ -5,6 +5,8 @@ import {
   normalizeFormat,
   migrateV1ToV2,
   parseImportedFormatRules,
+  mergeImportedFormatRules,
+  serializeFormatPack,
   validateFormatV2,
   parseFormatAny,
   FIELD_NAMES,
@@ -30,6 +32,7 @@ import { documentsStore } from './documents.svelte.js';
 import { recogDetect } from '../core/workers-client.js';
 import { extractSampleLinesFromRaw } from './phase5-logic.js';
 import { workspace } from './workspace.svelte.js';
+import { projectFormatRulesPath, readProjectFormatRules } from './project.svelte.js';
 import { toast } from './toast.svelte.js';
 
 export { FIELD_NAMES, FIELD_LABEL };
@@ -300,47 +303,72 @@ export async function saveWizardFormatRule() {
   }
 }
 
-/** 从文本（JSON）导入离线格式规则并按规则名合并写入 settings.json */
-export async function importOfflineFormatRulesFromText(rawText) {
+export async function importOfflineFormatRulesFromText(rawText, { projectPath = '' } = {}) {
   try {
-    if (!formatWizardState.loaded) {
-      await loadOfflineFormatRules();
+    const imported = parseImportedFormatRules(rawText.replace(/^\uFEFF/, ''));
+    const project = projectPath ? await readProjectFormatRules(projectPath) : null;
+    const existing = project?.rules ?? (formatWizardState.loaded ? formatWizardState.rules : await loadOfflineFormatRules());
+    const { rules, addedCount, duplicateCount } = mergeImportedFormatRules(existing, imported.rules);
+    const skippedCount = imported.skipped.length;
+    if (addedCount && project) {
+      if (projectPath !== projectFormatRulesPath()) throw new Error('当前项目已切换，请重新选择导入位置');
+      if (project.skipped?.length) throw new Error('项目规则文件包含无效规则，请先修正项目规则文件');
+      const { stat, meta, samples } = project;
+      if (!stat || (stat.exists && !stat.hash)) throw new Error('无法确认项目规则文件状态');
+      const opts = stat.exists ? { expectedHash: stat.hash, expectedSize: stat.size } : { createNew: true };
+      const result = await platform.writeTextFile(projectPath, serializeFormatPack(rules, { meta, samples }), opts);
+      if (result === false || result?.atomic === false) throw new Error('写入项目规则文件失败');
+    } else if (addedCount) {
+      await persistRules(rules);
+      formatWizardState.rules = rules;
+      editOfflineFormatRule(rules.length - 1);
     }
-    const { rules: imported, skipped } = parseImportedFormatRules(rawText);
-    const next = formatWizardState.rules.slice();
-    let addedCount = 0;
-    let updatedCount = 0;
-    let lastIndex = -1;
-
-    for (const rule of imported) {
-      const existingIdx = next.findIndex((r) => String(r?.name || '').trim() === rule.name);
-      if (existingIdx >= 0) {
-        next[existingIdx] = rule;
-        updatedCount += 1;
-        lastIndex = existingIdx;
-      } else {
-        next.push(rule);
-        addedCount += 1;
-        lastIndex = next.length - 1;
-      }
-    }
-
-    await persistRules(next);
-    formatWizardState.rules = next;
-    if (lastIndex >= 0) {
-      editOfflineFormatRule(lastIndex);
-    }
-
-    const parts = [];
-    if (addedCount) parts.push(`新增 ${addedCount} 条`);
-    if (updatedCount) parts.push(`更新 ${updatedCount} 条`);
-    if (skipped.length) parts.push(`跳过 ${skipped.length} 条无效规则`);
-    toast.success(`已导入离线格式规则：${parts.join('，')}`);
-    return { ok: true, addedCount, updatedCount, skippedCount: skipped.length, lastIndex };
+    toast.success(`已导入到${project ? '当前项目' : '全局'}：新增 ${addedCount} 条，跳过 ${duplicateCount} 条重复规则、${skippedCount} 条无效规则。`);
+    return { ok: true, addedCount, duplicateCount, skippedCount, meta: imported.meta, samples: imported.samples };
   } catch (e) {
     toast.error(`导入规则失败：${e?.message || e}`);
     return { ok: false, error: e?.message || String(e) };
   }
+}
+
+export async function exportOfflineFormatPack(rules, { meta, includeSamples = false } = {}) {
+  try {
+    const rawText = documentsStore.active?.rawText;
+    const samples = includeSamples && rawText
+      ? Object.fromEntries(rules.flatMap((rule, index) => {
+        const parsed = parseFormatAny(rawText, rule);
+        if (parsed.errors.length || parsed.unmatched.length) return [];
+        const lines = parsed.records.slice(0, 5).flatMap(({ source, target }) =>
+          [source, target].map(hit => rawText.slice(hit.start, hit.end)));
+        return [[String(index + 1), { ruleName: rule.name, lines }]];
+      }))
+      : undefined;
+    const content = serializeFormatPack(rules, { meta, samples });
+    const result = await platform.downloadTextWithDialog(content, 'format-pack.galweave.json');
+    if (!result?.cancelled) toast.success(`已导出 ${rules.length} 条规则`);
+    return !result?.cancelled;
+  } catch (e) {
+    toast.error(`导出规则包失败：${e?.message || e}`);
+    return false;
+  }
+}
+
+export function copyPresetToMyRules(preset, rawText = preset.sampleLines?.join('\n') || '') {
+  const rule = normalizeFormat(preset);
+  const draft = rule.version === 2 ? rule : migrateV1ToV2(rule);
+  const names = formatWizardState.rules.map(rule => rule.name);
+  let name = draft.name;
+  for (let i = 2; names.includes(name); i++) {
+    const suffix = ` (${i})`;
+    name = draft.name.slice(0, 100 - suffix.length) + suffix;
+  }
+  formatWizardState.editingIndex = -1;
+  formatWizardState.editor = stateFromRule({ ...draft, name });
+  formatWizardState.step = 1;
+  formatWizardState.previewResult = null;
+  formatWizardState.testText = rawText;
+  workspace.settingsSection = 'format';
+  workspace.settingsOpen = true;
 }
 
 /** 导出指定离线格式规则为 JSON 文件 */
@@ -385,8 +413,9 @@ export async function detectFormatPreviewOnly(rawText, fileName = '') {
 }
 
 /** 从 RawSource 未规则化行携带脚本文本进入格式向导 */
-export function openWizardWithRawSample(rawText = '') {
+export function openWizardWithRawSample(rawText = '', { newRule = false } = {}) {
   if (rawText) {
+    if (newRule) startNewFormatRule();
     formatWizardState.testText = String(rawText);
     seedWizardFromActiveDoc();
   }

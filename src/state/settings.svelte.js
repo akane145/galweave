@@ -13,6 +13,7 @@ import {
 import {
   loadSettings,
   saveSettings,
+  saveWorkspaceModes,
   loadBackground,
   saveBackground,
   clearBackground,
@@ -53,17 +54,22 @@ import {
 } from '../core/fontloader.js';
 import { validateCustomRules } from '../core/textnorm.js';
 import { ANKI_DEFAULT_URL, ANKI_DEFAULT_DECK, ANKI_DEFAULT_MODEL } from '../core/anki.js';
+import { defaultKeymap, normalizeKeymapConfig } from '../core/keymap.js';
 import { platform } from '../platform/adapter.js';
 import { validateBackgroundFile } from './phase5-logic.js';
 import { toast } from './toast.svelte.js';
 
 const DEFAULT_PREFS = {
+  keymap: defaultKeymap(),
+  deliveryAutoModeLanding: true,
   themeMode: 'dark',
   density: 'cozy',
   byteEncoding: 'utf8',
   byteLimit: 120,
   widthLimit: 30,
   checkControls: false,
+  autoBrackets: true,
+  autoResumeSession: true,
   mtAround: 2,
   bgDataUrl: null,
   bgOpacity: 0.85,
@@ -83,6 +89,10 @@ function clonePrefs(p) {
   return {
     ...DEFAULT_PREFS,
     ...p,
+    keymap: normalizeKeymapConfig(p?.keymap),
+    deliveryAutoModeLanding: p?.deliveryAutoModeLanding !== false,
+    autoBrackets: p?.autoBrackets !== false,
+    autoResumeSession: p?.autoResumeSession !== false,
     font: mergeFontSettings(p?.font),
     fontLibrary: mergeFontLibrary(p?.fontLibrary),
     customNormRules: Array.isArray(p?.customNormRules) ? p.customNormRules.map((r) => ({ ...r })) : [],
@@ -97,6 +107,25 @@ function clonePrefs(p) {
 let committed = $state(clonePrefs(DEFAULT_PREFS));
 let draft = $state(null);
 let hydrated = $state(false);
+let savedWorkspaceModes;
+let pendingWorkspaceModes;
+let workspaceSaveTimer;
+let workspaceSave = Promise.resolve();
+
+function flushWorkspaceModes() {
+  clearTimeout(workspaceSaveTimer);
+  if (!pendingWorkspaceModes) return workspaceSave;
+  const snapshot = pendingWorkspaceModes;
+  pendingWorkspaceModes = undefined;
+  savedWorkspaceModes = snapshot;
+  workspaceSave = saveWorkspaceModes(snapshot).then((result) => {
+    if (!result.ok) {
+      if (savedWorkspaceModes === snapshot) savedWorkspaceModes = undefined;
+      toast.warning('工作模式布局保存失败，已在本次会话生效');
+    }
+  });
+  return workspaceSave;
+}
 
 function applyDomPrefs(prefs) {
   if (typeof document === 'undefined') return;
@@ -185,7 +214,12 @@ async function persistAll(prefs) {
     const raw = await loadSettings();
     raw.textnorm = { ...(raw.textnorm || {}), customRules: prefs.customNormRules || [] };
     raw.anki = { ...(raw.anki || {}), ...prefs.anki };
-    await saveSettings(raw);
+    raw.keymap = normalizeKeymapConfig(prefs.keymap);
+    raw.autoBrackets = prefs.autoBrackets;
+    raw.autoResumeSession = prefs.autoResumeSession;
+    raw.deliveryAutoModeLanding = committed.deliveryAutoModeLanding;
+    const result = await saveSettings(raw);
+    if (!result.ok) throw result.error;
     return true;
   } catch (e) {
     toast.warning('部分设置保存失败，已在本次会话生效');
@@ -197,12 +231,27 @@ export const settingsStore = {
   get current() {
     return draft || committed;
   },
+  get savedKeymap() {
+    return committed.keymap;
+  },
+  get autoResumeSession() {
+    return committed.autoResumeSession;
+  },
   get isPreviewing() {
     return draft !== null;
   },
   get hydrated() {
     return hydrated;
   },
+  get savedWorkspaceModes() {
+    return savedWorkspaceModes;
+  },
+  syncWorkspaceModes(snapshot) {
+    clearTimeout(workspaceSaveTimer);
+    pendingWorkspaceModes = JSON.stringify(snapshot) === JSON.stringify(savedWorkspaceModes) ? undefined : snapshot;
+    if (pendingWorkspaceModes) workspaceSaveTimer = setTimeout(flushWorkspaceModes, 180);
+  },
+  flushWorkspaceModes,
 
   hydrate(partial = {}) {
     committed = clonePrefs({ ...committed, ...partial });
@@ -248,12 +297,16 @@ export const settingsStore = {
       }
 
       committed = clonePrefs({
+        keymap: raw?.keymap,
+        deliveryAutoModeLanding: raw?.deliveryAutoModeLanding,
         themeMode: normalizeThemeMode(mode || 'dark'),
         density: normalizeDensity(density || 'cozy'),
         byteEncoding: byteEnc || 'utf8',
         byteLimit: Number.isFinite(Number(byteLim)) ? Number(byteLim) : 120,
         widthLimit: Number.isFinite(Number(widthLim)) ? Number(widthLim) : 30,
         checkControls: !!checkCtrl,
+        autoBrackets: raw?.autoBrackets,
+        autoResumeSession: raw?.autoResumeSession,
         mtAround: Number.isFinite(Number(mtAround)) ? Number(mtAround) : 2,
         bgDataUrl: bg?.dataUrl || null,
         bgOpacity: Number.isFinite(Number(bg?.opacity)) ? Number(bg.opacity) : 0.85,
@@ -268,6 +321,7 @@ export const settingsStore = {
           model: raw?.anki?.model || ANKI_DEFAULT_MODEL,
         },
       });
+      savedWorkspaceModes = raw?.workspaceModes;
       draft = null;
       hydrated = true;
       applyDomPrefs(committed);
@@ -298,6 +352,13 @@ export const settingsStore = {
 
   async commit() {
     if (!draft) return committed;
+    const { appCommands } = await import('./app-commands.js');
+    if (!draft) return committed;
+    const [keymapError] = appCommands.resolveKeymap(draft.keymap).errors;
+    if (keymapError) {
+      toast.error(keymapError.message);
+      return null;
+    }
     try {
       validateCustomRules(draft.customNormRules || []);
     } catch (e) {

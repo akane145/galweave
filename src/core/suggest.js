@@ -20,20 +20,25 @@ export function currentToken(value, caret){
  * 排序: 精确命中 > 前缀命中 > 包含命中;同级按源串短者在前。
  * 返回 [{kind:'term'|'snippet', src, dst}](上限 limit,默认 8)。
  */
-export function matchSuggestions(token, terms, snippets, limit = 8){
+export function matchSuggestions(token, terms, snippets, limit = 8, opts = {}){
   if (!token) return [];
   const out = [];
+  const rank = (text) => {
+    if (typeof text !== 'string') return Infinity;
+    if (text === token) return 0;
+    if (text.startsWith(token)) return 1;
+    return text.includes(token) ? 2 : Infinity;
+  };
   const add = (kind, src, dst) => {
     if (!src || dst === undefined || dst === '') return;
-    let score;
-    if (src === token) score = 0;
-    else if (src.startsWith(token)) score = 1;
-    else if (src.includes(token)) score = 2;
-    else return;
-    out.push({ kind, src, dst, score });
+    // Each source key contributes a single term at the better of its two ranks.
+    const score = kind === 'term' ? Math.min(rank(src), rank(dst)) : rank(src);
+    if (!Number.isFinite(score)) return;
+    const inRow = kind === 'term' && opts.rowOrig?.includes(src);
+    out.push({ kind, src, dst, score, priority: inRow ? 0 : 1 });
   };
   for (const [k, v] of Object.entries(terms || {})) add('term', k, v);
   for (const [k, v] of Object.entries(snippets || {})) add('snippet', k, v);
-  out.sort((a, b) => a.score - b.score || a.src.length - b.src.length || (a.src < b.src ? -1 : a.src > b.src ? 1 : 0));
+  out.sort((a, b) => a.priority - b.priority || a.score - b.score || a.src.length - b.src.length || (a.src < b.src ? -1 : a.src > b.src ? 1 : 0));
   return out.slice(0, limit).map(x => ({ kind: x.kind, src: x.src, dst: x.dst }));
 }

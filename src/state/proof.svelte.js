@@ -1,6 +1,7 @@
 // src/state/proof.svelte.js — 连续校对队列、批注、1200ms 结算改动记录、MT 基线对比与 Obsidian 单向导出
 
 import * as fsx from '../core/fs.js';
+import { makeQaIgnoreKey } from '../core/qa.js';
 import { computeDone, transValue } from '../core/parsers.js';
 import { buildProofReport } from '../core/proof-report.js';
 import { buildCase, caseMarkdown } from '../core/obsidian.js';
@@ -30,7 +31,9 @@ import {
   mergeNewGlossaryEntries,
 } from './glossary.svelte.js';
 import { settingsStore } from './settings.svelte.js';
-import { requestJumpToRow } from './editor.svelte.js';
+import { getActiveProjectRoot, projectState } from './project.svelte.js';
+import { workspace } from './workspace.svelte.js';
+import { requestJumpToRow, setSpeakerFilter } from './editor.svelte.js';
 import { toast } from './toast.svelte.js';
 import { scheduleDocAutosave } from '../services/document-service.js';
 import {
@@ -112,6 +115,7 @@ export function seedChangesForDoc(doc, changes) {
 }
 
 export const proofState = $state({
+  kanaWhitelist: [],
   filter: 'all', // 'all' | 'pending' | 'issue' | 'approved'
   queueKind: 'pending', // 'pending' | 'issues' | 'annotations'
   issueCategory: 'all',
@@ -123,6 +127,99 @@ export const proofState = $state({
   activeDocId: '',
   version: 0,
 });
+
+export const projectNavigation = $state({ tab: 'files' });
+
+const whitelistEntries = Object.create(null);
+let activeWhitelistLocation = '';
+
+function whitelistLocation(doc) {
+  const ns = platform.namespaceFor(doc);
+  if (ns.mode === 'record') return 'qa-whitelist:' + ns.portableKey;
+  if (!platform.isDesktop()) return 'qa-whitelist:' + (projectState.browserProjectId || 'global');
+  const root = getActiveProjectRoot() || ns.projectDir;
+  return root ? root.replace(/[\\/]+$/, '') + '/.galweave/qa-whitelist.json' : '';
+}
+
+function cleanWhitelist(words) {
+  return Array.isArray(words)
+    ? [...new Set(words.filter((word) => typeof word === 'string').map((word) => word.trim()).filter(Boolean))]
+    : [];
+}
+
+function whitelistEntry(location) {
+  let entry = whitelistEntries[location];
+  if (!entry) {
+    const read = !location.startsWith('qa-whitelist:')
+      ? platform.readTextFile(location).then(JSON.parse).catch(() => null)
+      : platform.kvGet(location).catch(() => null);
+    entry = { words: [], pending: null };
+    entry.pending = read.then((stored) => { entry.words = cleanWhitelist(stored?.kanaWhitelist); });
+    whitelistEntries[location] = entry;
+  }
+  return entry;
+}
+
+export async function loadProjectKanaWhitelist(doc = documentsStore.getActiveRaw()) {
+  const location = whitelistLocation(doc);
+  const entry = location ? whitelistEntry(location) : null;
+  if (activeWhitelistLocation !== location) proofState.kanaWhitelist = entry?.words || [];
+  activeWhitelistLocation = location;
+  await entry?.pending;
+  if (activeWhitelistLocation === location && location === whitelistLocation(documentsStore.getActiveRaw())) {
+    proofState.kanaWhitelist = entry?.words || [];
+  }
+}
+
+const effectiveKanaWhitelist = $derived(cleanWhitelist([
+  ...cleanWhitelist(settingsStore.current.kanaWhitelist),
+  ...proofState.kanaWhitelist,
+]).sort((a, b) => b.length - a.length));
+
+export function getEffectiveKanaWhitelist() {
+  return effectiveKanaWhitelist;
+}
+
+async function updateProjectKanaWhitelist(word, add) {
+  const clean = typeof word === 'string' ? word.trim() : '';
+  if (!clean) return false;
+  const location = whitelistLocation(documentsStore.getActiveRaw());
+  if (!location) {
+    toast.error('请先打开脚本或项目目录。');
+    return false;
+  }
+  void loadProjectKanaWhitelist();
+  const entry = whitelistEntry(location);
+  const write = entry.pending.then(async () => {
+    const exists = entry.words.includes(clean);
+    if (exists === add) return true;
+    const kanaWhitelist = add ? [...entry.words, clean] : entry.words.filter((value) => value !== clean);
+    const data = { version: 1, kanaWhitelist };
+    if (!location.startsWith('qa-whitelist:')) {
+      await platform.writeTextFile(location, JSON.stringify(data, null, 2), { noBackup: true });
+    } else if (!await platform.kvPut(location, data)) {
+      throw new Error('无法写入浏览器存储。');
+    }
+    entry.words = kanaWhitelist;
+    if (activeWhitelistLocation === location && location === whitelistLocation(documentsStore.getActiveRaw())) {
+      proofState.kanaWhitelist = kanaWhitelist;
+    }
+    return true;
+  }).catch((error) => {
+    toast.error('保存项目平假名白名单失败：' + (error?.message || error));
+    return false;
+  });
+  entry.pending = write;
+  return write;
+}
+
+export function addProjectKanaWhitelist(word) {
+  return updateProjectKanaWhitelist(word, true);
+}
+
+export function removeProjectKanaWhitelist(word) {
+  return updateProjectKanaWhitelist(word, false);
+}
 
 function bump() {
   proofState.version += 1;
@@ -203,6 +300,7 @@ export async function flushProofSave(doc = documentsStore.active) {
 /** 切换活动文档时加载该文档的校对数据与 MT 基线（按请求代次防跨文档异步覆盖） */
 export async function loadProofForDoc(doc) {
   const seq = ++proofLoadSeq;
+  const whitelistReady = loadProjectKanaWhitelist(doc);
   const prevDoc = proofState.activeDocId ? documentsStore.getById(proofState.activeDocId) : null;
   if (prevDoc && prevDoc.id !== doc?.id) {
     settleAllInputs(prevDoc);
@@ -210,6 +308,7 @@ export async function loadProofForDoc(doc) {
   }
   if (!doc) {
     syncActiveCache(null);
+    await whitelistReady;
     return;
   }
 
@@ -258,6 +357,7 @@ export async function loadProofForDoc(doc) {
     }
   }
 
+  await whitelistReady;
   // 仅当此请求仍是最新且该文档仍为活动文档时才发布到共享响应式状态
   if (seq !== proofLoadSeq || documentsStore.activeId !== targetId) return;
 
@@ -471,6 +571,60 @@ export function recordBatchProofDiff(doc, snap, source = 'batch') {
 
 /* ---------------- 三态切换、批注 CRUD 与连续校对导航 ---------------- */
 
+function updateRowQaIgnores(rowIndex, update) {
+  const doc = documentsStore.active;
+  const row = doc?.paras?.[rowIndex];
+  if (!row) return;
+  const keys = Array.isArray(row.pr?.ignoredQa) ? row.pr.ignoredQa : [];
+  const next = update(keys);
+  if (next.length) ensurePr(row).ignoredQa = next;
+  else if (row.pr) delete row.pr.ignoredQa;
+  scheduleProofSave(doc);
+  notifyProofChanged();
+}
+
+export function toggleRowQaIgnore(rowIndex, item) {
+  const key = makeQaIgnoreKey(item);
+  updateRowQaIgnores(rowIndex, (keys) => keys.includes(key)
+    ? keys.filter((value) => value !== key)
+    : [...keys, key]);
+}
+
+export function restoreRowQaIgnore(rowIndex, ignoreKey) {
+  updateRowQaIgnores(rowIndex, (keys) => keys.filter((key) => key !== ignoreKey));
+}
+
+export function clearRowQaIgnores(rowIndex) {
+  updateRowQaIgnores(rowIndex, () => []);
+}
+
+export function toggleRowPin(rowIndex, doc = documentsStore.active) {
+  const pr = ensurePr(doc?.paras?.[rowIndex]);
+  if (!pr) return false;
+  if (pr.pinned === true) delete pr.pinned;
+  else pr.pinned = true;
+  scheduleProofSave(doc);
+  notifyProofChanged();
+  return pr.pinned === true;
+}
+
+export function getPinnedRows(doc = documentsStore.active) {
+  void proofState.version;
+  return (doc?.paras || []).flatMap((row, i) => row?.pr?.pinned === true ? [i] : []);
+}
+
+export function jumpNextPin(direction = 1) {
+  const doc = documentsStore.active;
+  const row = nextInQueue(getPinnedRows(doc), documentsStore.activeRowIndex, direction);
+  if (row >= 0) {
+    workspace.mainView = 'editor';
+    setSpeakerFilter('');
+    setProofFilter('all');
+    requestJumpToRow(row, { docId: doc.id, center: true, focus: true });
+  }
+  return row;
+}
+
 export function toggleRowApprove(rowIndex, doc = documentsStore.active) {
   if (!doc) return;
   settleRowInput(doc, rowIndex);
@@ -586,13 +740,14 @@ export function getProofOverview(doc = documentsStore.active) {
   const prefs = settingsStore.current;
   const qaOpts = {
     checkControls: !!prefs.checkControls,
+    tokenProfile: doc?.tokenProfile,
     widthLimit: Number(prefs.widthLimit) || 0,
     byteLimit: Number(prefs.byteLimit) || 0,
     byteEncoding: prefs.byteEncoding || 'utf8',
     checkKana: true,
-    kanaWhitelist: Array.isArray(prefs.kanaWhitelist) ? prefs.kanaWhitelist : [],
+    kanaWhitelist: getEffectiveKanaWhitelist(),
   };
-  const qaSig = `${qaOpts.checkControls ? 1 : 0}:${qaOpts.widthLimit}:${qaOpts.byteLimit}:${qaOpts.byteEncoding}:${qaOpts.kanaWhitelist.length}`;
+  const qaSig = `${qaOpts.checkControls ? 1 : 0}:${qaOpts.widthLimit}:${qaOpts.byteLimit}:${qaOpts.byteEncoding}:${JSON.stringify(qaOpts.kanaWhitelist)}`;
   const fullKey = `${baseKey}|${qaSig}`;
   if (!overviewCacheVal || overviewCacheKey !== fullKey || overviewCacheVal._gloss !== gloss) {
     const paras = doc?.paras || [];
@@ -675,6 +830,7 @@ export function restoreProofChange(changeId, doc = documentsStore.active) {
     return false;
   }
   const p = doc.paras[idx];
+  if (p.readOnly) return false;
   if (c.field === 'nameTr' && p.hasNameSlot === false) {
     toast.warning('该行角色名为只读结构（档案未配置译名写回槽），已拒绝还原改名');
     return false;
@@ -750,7 +906,7 @@ export function revertRowToMtBaseline(rowIndex, doc = documentsStore.active) {
   const baseOrig = Array.isArray(row) ? String(row[0] || '') : '';
   const baseText = Array.isArray(row) ? String(row[1] || '') : '';
   const p = doc.paras?.[rowIndex];
-  if (!p || !baseText.trim() || (baseOrig && baseOrig !== p.orig)) {
+  if (!p || p.readOnly || !baseText.trim() || (baseOrig && baseOrig !== p.orig)) {
     toast.info('该行没有匹配的机翻基线记录');
     return false;
   }
@@ -855,11 +1011,12 @@ export function runPreflightChecks(doc = documentsStore.active) {
   const prefs = settingsStore.current;
   const diag = collectDiagnostics(doc.paras, glossaryState.data, {
     checkControls: !!prefs.checkControls,
+    tokenProfile: doc?.tokenProfile,
     widthLimit: Number(prefs.widthLimit) || 0,
     byteLimit: Number(prefs.byteLimit) || 0,
     byteEncoding: prefs.byteEncoding || 'utf8',
     checkKana: true,
-    kanaWhitelist: Array.isArray(prefs.kanaWhitelist) ? prefs.kanaWhitelist : [],
+    kanaWhitelist: getEffectiveKanaWhitelist(),
   });
   let control = 0;
   let overflow = 0;

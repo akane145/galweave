@@ -238,18 +238,44 @@ export function punctMisses(p){
  *
  * @returns {Array<{ch:string, role:string, count:number, fullwidth:boolean}>}
  */
+const RENPY_PAIRED_TAGS = ['', 'a', 'alpha', 'alt', 'art', 'axis', 'b', 'color', 'cps', 'feature', 'font',
+  'i', 'k', 'noalt', 'outlinecolor', 'plain', 'rb', 'rt', 's', 'shader', 'size', 'u', 'vertical'];
+
+function renpyTagImbalances(source, target){
+  const paired = new Set(RENPY_PAIRED_TAGS);
+  for (const token of [...source, ...target]){
+    if (token.value.startsWith('{/')) paired.add(token.value.slice(2, -1));
+  }
+  const stack = [];
+  for (const token of target){
+    if (token.role !== 'font') continue;
+    const tag = token.value.slice(1, -1);
+    if (tag.startsWith('/')){
+      if (stack.pop()?.name !== tag.slice(1)){
+        return [{ ch: token.value, role: 'font', count: 1, fullwidth: false, unbalanced: true }];
+      }
+    } else {
+      const name = tag.split(/[:=]/, 1)[0];
+      if (paired.has(name)) stack.push({ name, value: token.value });
+    }
+  }
+  return stack.map(({ value }) => ({ ch: value, role: 'font', count: 1, fullwidth: false, unbalanced: true }));
+}
+
 export function controlMisses(p, opts = {}){
   const c = checkable(p);
   if (!c) return [];
   const onlyHard = !!opts?.onlyHard;
-  const src = tokenizeInline(c.src).filter(t => t.protected);
-  if (!src.length) return [];                 // 原文没有控制符 → 无从漏起
+  const profile = opts.tokenProfile ?? p.tokenProfile;
+  const renpy = profile === 'renpy';
+  const src = tokenizeInline(c.src, profile).filter(t => t.protected);
+  if (!src.length && !renpy) return [];
 
   const tv = c.tv;
-  const tvTokens = tokenizeInline(tv).filter(t => t.protected);
+  const tvTokens = tokenizeInline(tv, profile).filter(t => t.protected);
 
   // 归一化键：大小写不敏感（[R] 与 [r] 是同一个记号）
-  const key = v => String(v).toLowerCase();
+  const key = v => renpy ? v : v.toLowerCase();
   const have = new Map();
   for (const t of tvTokens) have.set(key(t.value), (have.get(key(t.value)) || 0) + 1);
 
@@ -258,14 +284,14 @@ export function controlMisses(p, opts = {}){
     .replace(/[＜]/g, '<').replace(/[＞]/g, '>')
     .replace(/[Ａ-Ｚａ-ｚ０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0));
   const foldedHave = new Map();
-  for (const t of tokenizeInline(folded).filter(x => x.protected)) {
+  for (const t of tokenizeInline(folded, profile).filter(x => x.protected)) {
     foldedHave.set(key(t.value), (foldedHave.get(key(t.value)) || 0) + 1);
   }
 
   const need = new Map();
   for (const t of src) need.set(key(t.value), (need.get(key(t.value)) || 0) + 1);
 
-  const out = [];
+  const out = renpy ? renpyTagImbalances(src, tvTokens) : [];
   for (const [k, n] of need){
     const got = have.get(k) || 0;
     if (got >= n) continue;                    // 够用
@@ -290,10 +316,10 @@ const HIRAGANA_SEQ_RE = /[\u3041-\u3096]+/g;
  * 疑似漏翻平假名残留检查（宁漏报不误报：只扫描连续平假名，排除受保护控制符与项目白名单串，不匹配 ～ 或颜文字）。
  * @returns {Array<{value:string}>}
  */
-export function kanaResidueMisses(p, whitelist = []){
+export function kanaResidueMisses(p, whitelist = [], profile = p?.tokenProfile){
   const c = checkable(p);
   if (!c) return [];
-  const plain = tokenizeInline(c.tv)
+  const plain = tokenizeInline(c.tv, profile)
     .filter(t => !t.protected)
     .map(t => t.value)
     .join('');
@@ -332,14 +358,16 @@ export function collectExtendedQA(paras, opts = {}){
   list.forEach((p, i) => {
     const c = checkable(p);
     if (!c) return;
-    for (const m of controlMisses(p, { onlyHard: !checkLinebreaks })){
+    const tokenProfile = opts.tokenProfile ?? p.tokenProfile;
+    for (const m of controlMisses(p, { onlyHard: !checkLinebreaks, tokenProfile })){
       control.push({
         i, kind: 'control', ch: m.ch, role: m.role, count: m.count, fullwidth: m.fullwidth,
+        ...(m.unbalanced ? { unbalanced: true } : {}),
         origPreview: preview(c.src, 40), transPreview: preview(c.tv, 40),
       });
     }
     if (widthLimit > 0){
-      const w = visualWidth(c.tv);
+      const w = visualWidth(c.tv, tokenProfile);
       if (w > widthLimit){
         overflow.push({
           i, kind: 'overflow', metric: 'width', value: w, limit: widthLimit,
@@ -357,7 +385,7 @@ export function collectExtendedQA(paras, opts = {}){
       }
     }
     if (checkKana){
-      for (const k of kanaResidueMisses(p, whitelist)){
+      for (const k of kanaResidueMisses(p, whitelist, tokenProfile)){
         kana.push({
           i, kind: 'kana', value: k.value,
           origPreview: preview(c.src, 40), transPreview: preview(c.tv, 40),
@@ -410,6 +438,34 @@ export function analyzeQA(paras, gloss){
 
 /* ---------------- 单行入口（行级实时门禁） ---------------- */
 
+export function makeQaIgnoreKey(issue){
+  switch (issue.kind){
+    case 'term': return 'term:' + issue.term + '->' + issue.expect;
+    case 'control': return 'control:' + String(issue.ch || '').toLowerCase() + ':' + (issue.unbalanced ? 'balance' : issue.fullwidth ? 'fw' : 'miss');
+    case 'kana':
+    case 'token': return issue.kind + ':' + issue.value;
+    case 'punct': return 'punct:' + issue.ch + ':' + (issue.unbalanced ? 'u' : 's');
+    case 'overflow': return 'overflow:' + issue.metric;
+    case 'ratio':
+    case 'placeholder': return issue.kind;
+    case 'kinjiru': return 'kinjiru:' + issue.ch;
+    default: return issue.kind + ':' + (issue.value || issue.ch || '');
+  }
+}
+
+export function isQaItemIgnored(item, ignoredList){
+  return Array.isArray(ignoredList) && ignoredList.length > 0 && ignoredList.includes(makeQaIgnoreKey(item));
+}
+
+export function filterIgnoredQaItems(items, paras){
+  const active = [];
+  const ignored = [];
+  for (const item of items){
+    (isQaItemIgnored(item, paras[item.i]?.pr?.ignoredQa) ? ignored : active).push(item);
+  }
+  return { active, ignored };
+}
+
 /**
  * 单行 QA：判一行有没有术语未用 / 占位符缺失 / 标点异常 / 避头尾。
  *
@@ -426,7 +482,7 @@ export function analyzeQA(paras, gloss){
  *
  * @param {object} p 单行
  * @param {Array} entries termEntries() 的产物（调用方缓存，勿逐行重建）
- * @param {{checkControls?:boolean}} [opts]
+ * @param {{checkControls?:boolean, checkKana?:boolean, kanaWhitelist?:string[], includeIgnored?:boolean}} [opts]
  * @returns {{issues:Array, total:number, term:object|null}}
  *          issues 扁平列表，每项带 kind；term 为第一条"术语未应用"（供一键填入），无则 null
  */
@@ -454,18 +510,21 @@ export function analyzeRowQA(p, entries, opts){
       issues.push({ kind: 'kinjiru', ch: k.ch, lineKind: k.kind, label: kinjiruLabel(k) });
     }
     // 硬控制符（wait/position/font/command）与全角误输默认必检；仅 line-break 断行记号受 checkControls 控制
-    for (const m of controlMisses(p, { onlyHard: !o.checkControls })){
-      issues.push({ kind: 'control', ch: m.ch, role: m.role, count: m.count, fullwidth: m.fullwidth });
+    for (const m of controlMisses(p, { onlyHard: !o.checkControls, tokenProfile: o.tokenProfile })){
+      issues.push({ kind: 'control', ...m });
     }
     if (o.checkKana){
-      for (const k of kanaResidueMisses(p, o.kanaWhitelist)){
+      for (const k of kanaResidueMisses(p, o.kanaWhitelist, o.tokenProfile ?? p.tokenProfile)){
         issues.push({ kind: 'kana', value: k.value });
       }
     }
   }
+  const active = o.includeIgnored === true || !p?.pr?.ignoredQa?.length
+    ? issues
+    : issues.filter((item) => !isQaItemIgnored(item, p.pr.ignoredQa));
   return {
-    issues,
-    total: issues.length,
-    term: issues.find(x => x.kind === 'term') || null,
+    issues: active,
+    total: active.length,
+    term: active.find(x => x.kind === 'term') || null,
   };
 }

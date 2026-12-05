@@ -1,7 +1,7 @@
 // src/state/proof-logic.js — 校对与诊断聚合纯逻辑（零 DOM / 零 Svelte Runes，可直接 node --test）
 
 import { analyzeRows, STATUS, ANNO_TYPES, CHANGE_SOURCES } from '../core/proof.js';
-import { analyzeQA, collectExtendedQA } from '../core/qa.js';
+import { analyzeQA, collectExtendedQA, filterIgnoredQaItems } from '../core/qa.js';
 import { ISSUE_CATEGORIES, reviewQueue, issueCategoryCounts, nextInQueue } from '../core/editor-navigation.js';
 
 export { STATUS, ANNO_TYPES, CHANGE_SOURCES, ISSUE_CATEGORIES, reviewQueue, issueCategoryCounts, nextInQueue };
@@ -37,6 +37,7 @@ export function collectDiagnostics(paras, gloss = { names: {}, terms: {} }, opts
   const qaRes = analyzeQA(list, gloss);
   const extQa = collectExtendedQA(list, {
     checkControls: !!opts?.checkControls,
+    tokenProfile: opts.tokenProfile,
     widthLimit: Number(opts?.widthLimit) || 0,
     byteLimit: Number(opts?.byteLimit) || 0,
     byteEncoding: opts?.byteEncoding || 'utf8',
@@ -72,7 +73,7 @@ export function collectDiagnostics(paras, gloss = { names: {}, terms: {} }, opts
   for (const ctl of extQa.control) {
     items.push({
       ...ctl,
-      label: ctl.fullwidth
+      label: ctl.unbalanced ? `控制符「${ctl.ch}」未配对` : ctl.fullwidth
         ? `控制符「${ctl.ch}」疑误敲为全角`
         : `缺失控制符「${ctl.ch}」×${ctl.count}`,
     });
@@ -93,11 +94,13 @@ export function collectDiagnostics(paras, gloss = { names: {}, terms: {} }, opts
   }
 
   items.sort((a, b) => a.i - b.i);
+  const { active, ignored } = filterIgnoredQaItems(items, list);
   return {
-    items,
+    items: active,
+    ignoredItems: ignored,
     missing: missingRes,
     qa: qaRes,
-    total: items.length,
+    total: active.length,
   };
 }
 
@@ -184,7 +187,7 @@ export function hasUnresolvedIssueAnno(annotations) {
 /** 构造持久化 proof.json 数据包（无重复 orig 时保持 schema v1；存在重复 orig 时升级为 v2 并附复合行身份 byRow） */
 export function collectProofData(paras, changes) {
   const list = Array.isArray(paras) ? paras : [];
-  const annotations = {};
+  const annotations = new Map();
   const byRow = [];
   const seenOrig = new Map();
   let hasDuplicates = false;
@@ -194,13 +197,15 @@ export function collectProofData(paras, changes) {
     const occ = seenOrig.get(orig) || 0;
     if (occ > 0) hasDuplicates = true;
     seenOrig.set(orig, occ + 1);
-    if (p.pr && (p.pr.status !== STATUS.PENDING || (Array.isArray(p.pr.annotations) && p.pr.annotations.length))) {
-      annotations[orig] = p.pr;
+    if (!p.pr) continue;
+    const pr = normalizePrEntry(p.pr);
+    if (pr.status !== STATUS.PENDING || pr.annotations.length || pr.pinned || pr.ignoredQa?.length) {
+      annotations.set(orig, pr);
       byRow.push({
         orig,
         occ,
         key: p.offlineKey !== undefined && p.offlineKey !== '' ? String(p.offlineKey) : (p.id ? String(p.id) : ''),
-        pr: p.pr,
+        pr,
       });
     }
   }
@@ -208,22 +213,27 @@ export function collectProofData(paras, changes) {
   if (!hasDuplicates) {
     return {
       version: 1,
-      annotations,
+      annotations: Object.fromEntries(annotations),
       changes: cleanChanges,
     };
   }
   return {
     version: 2,
-    annotations,
+    annotations: Object.fromEntries(annotations),
     byRow,
     changes: cleanChanges,
   };
 }
 
 function normalizePrEntry(pr) {
+  const ignoredQa = Array.isArray(pr.ignoredQa)
+    ? [...new Set(pr.ignoredQa.filter((key) => typeof key === 'string' && key.trim()))]
+    : [];
   return {
     status: [STATUS.PENDING, STATUS.APPROVED, STATUS.ISSUE].includes(pr.status) ? pr.status : STATUS.PENDING,
     annotations: Array.isArray(pr.annotations) ? pr.annotations.map((a) => ({ ...a })) : [],
+    ...(ignoredQa.length ? { ignoredQa } : {}),
+    ...(pr.pinned === true ? { pinned: true } : {}),
   };
 }
 

@@ -16,6 +16,8 @@
   import { workspace } from '../../state/workspace.svelte.js';
   import { toast } from '../../state/toast.svelte.js';
   import { buildLineContext } from './line-context.js';
+  import { appCommands, currentCommandContext, shortcutHint, shortcutLabel, TM_SHORTCUT_COMMANDS } from '../../state/app-commands.js';
+  import { isEditableElement } from '../../core/shortcut-guard.js';
 
   let { oninserttext = undefined } = $props();
 
@@ -36,6 +38,7 @@
         name: para.name || '',
         isName: !!para.isName,
         para,
+        tokenProfile: doc.tokenProfile,
       }
       : null;
   });
@@ -64,7 +67,7 @@
   const qaIssues = $derived.by(() => {
     void documentsStore.contentVersion;
     if (!line || line.isName) return [];
-    const res = analyzeRowQA(line.para, qaList, { checkControls: !!settingsStore.current.checkControls });
+    const res = analyzeRowQA(line.para, qaList, { checkControls: !!settingsStore.current.checkControls, tokenProfile: line.tokenProfile });
     return res?.issues || [];
   });
   const rowMtLoading = $derived(!!line && !!mtState.rowLoading[`${line.docId}:${line.row}`]);
@@ -112,15 +115,18 @@
   }
 
   function useShortcut(event) {
-    if (event.defaultPrevented || event.isComposing || event.repeat || !event.altKey || event.ctrlKey ||
-      event.metaKey || event.shiftKey || !workspace.inspectorOpen || workspace.inspectorTab !== 'context' ||
-      workspace.paletteOpen || workspace.settingsOpen || workspace.kbOpen || workspace.kbCaptureOpen || !/^[123]$/.test(event.key)) return;
-    if (!tmReady) return;
+    if (event.defaultPrevented || !tmReady || !workspace.inspectorOpen || workspace.inspectorTab !== 'context') return;
     if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
-    const suggestion = ctx.tmSuggestions[Number(event.key) - 1];
-    if (!suggestion) return;
+    const context = {
+      ...currentCommandContext(),
+      editableTarget: isEditableElement(event.target),
+      tmSuggestions: ctx.tmSuggestions,
+      applyTmSuggestion: applyTmSuggestionToActiveRow,
+    };
+    const command = appCommands.matchEvent(event, context);
+    if (!TM_SHORTCUT_COMMANDS.includes(command?.id)) return;
     event.preventDefault();
-    void applyTmSuggestionToActiveRow(suggestion.entry);
+    appCommands.execute(command.id, context);
   }
 
   function copyOriginal() {
@@ -140,7 +146,7 @@
         ? `标点「${issue.ch}」未配对`
         : `标点「${issue.ch}」建议改为「${issue.suggest}」`;
       case 'kinjiru': return issue.label;
-      case 'control': return issue.fullwidth
+      case 'control': return issue.unbalanced ? `控制符「${issue.ch}」未配对` : issue.fullwidth
         ? `检查控制符「${issue.ch}」的全角输入`
         : `译文缺少控制符「${issue.ch}」× ${issue.count}`;
       default: return issue.label || '请检查当前译文';
@@ -158,7 +164,7 @@
     </header>
     {#if line}
       {#if ctx.speaker}
-        <p class="speaker">{ctx.speaker}{ctx.speakerTr !== ctx.speaker ? ` / ${ctx.speakerTr}` : ''}</p>
+        <p class="speaker" title={ctx.speaker}>{ctx.persona?.displayName || ctx.speaker}{ctx.speakerTr !== ctx.speaker ? ` / ${ctx.speakerTr}` : ''}</p>
       {/if}
       <p class="original snippet" lang="ja">{line.orig}</p>
       {#if !line.isName}
@@ -166,15 +172,15 @@
           <Button size="sm" variant="ghost" title="复制当前行原文到剪贴板" onclick={copyOriginal}>
             <Icon name="copy" size={14} /> 复制原文
           </Button>
-          <Button size="sm" variant="ghost" title="将当前行收入译注库 (Alt+K)" onclick={() => void openKbCaptureFromRow({ doc: documentsStore.getById(line.docId), rowIndex: line.row })}>
+          <Button size="sm" variant="ghost" title={shortcutHint('kb.capture', '将当前行收入译注库')} onclick={() => void openKbCaptureFromRow({ doc: documentsStore.getById(line.docId), rowIndex: line.row })}>
             <Icon name="bookmark" size={14} /> 收入译注
           </Button>
           {#if !IS_NO_MT}
             <Button
               size="sm"
               variant="secondary"
-              disabled={rowMtLoading}
-              title="机翻当前行 (Ctrl+Enter)"
+              disabled={rowMtLoading || line.para.readOnly}
+              title={shortcutHint('mt.currentRow', '机翻当前行')}
               onclick={() => void translateSingleRow(line.row)}
             >
               <Icon name="sparkles" size={14} /> {rowMtLoading ? '机翻中…' : '机翻当前行'}
@@ -266,7 +272,9 @@
       {#each ctx.tmSuggestions as item, index (item.entry.id ?? item.entry)}
         <article class="suggestion">
           <div class="meta">
-            {#if index < 3}<kbd class="badge">Alt+{index + 1}</kbd>{/if}
+            {#if shortcutLabel(TM_SHORTCUT_COMMANDS[index])}
+              <kbd class="badge">{shortcutLabel(TM_SHORTCUT_COMMANDS[index])}</kbd>
+            {/if}
             <span class:confirmed={item.confirmed} class="source">{item.sourceLabel}</span>
             {#if item.kind === 'similar'}<span class="badge">相似 {Math.round(item.score * 100)}%</span>{/if}
           </div>

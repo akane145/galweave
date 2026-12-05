@@ -1,7 +1,8 @@
-import { isRecordPackJson, parseJsonScript } from './json-script.js';
+import { isRecordPackJson } from './json-script.js';
+import { parseNativeScript, unsupportedNamedScript } from '../services/document-codec.js';
 import { computeDone, parseFile } from './parsers.js';
 
-export const SCRIPT_PROGRESS_EXT_RE = /\.(txt|ks|scn|scr|dat|json)$/i;
+export const SCRIPT_PROGRESS_EXT_RE = /\.(txt|ks|scn|scr|dat|json|rpy)$/i;
 
 function percentOf(done, total) {
   return total ? Math.round((done / total) * 100) : 0;
@@ -30,10 +31,10 @@ export function parseScriptProgress(rawText, fileName, opts = {}) {
       if (!parsed || (Array.isArray(parsed.ambiguousCandidates) && parsed.ambiguousCandidates.length > 1)) {
         return null;
       }
-      if (/\.json$/i.test(fileName) && !parsed.jsonMeta && !parsed.offlineRule) return null;
+      if (unsupportedNamedScript(fileName, parsed)) return null;
       return parsed.paras?.length ? summarizeParsedParas(parsed.paras) : null;
     }
-    const parsed = parseJsonScript(rawText) || (/\.json$/i.test(fileName) ? null : parseFile(rawText));
+    const parsed = parseNativeScript(rawText, fileName) || (unsupportedNamedScript(fileName) ? null : parseFile(rawText));
     return parsed?.paras.length ? summarizeParsedParas(parsed.paras) : null;
   } catch {
     return null;

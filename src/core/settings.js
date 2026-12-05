@@ -7,11 +7,13 @@
 //    大块数据（背景图等）一律走 IndexedDB，见下方「背景图设置」。
 
 import { isTauri, kvGet, kvPut, kvDel } from './fs.js';
+import { normalizeKeymapConfig } from './keymap.js';
 
 const LS_KEY = 'galtrans_settings_v1';
 const FILE = 'settings.json';
 
 let cache = null;
+let desktopWrite = Promise.resolve();
 
 /** localStorage 配额超限判定（各浏览器 code/name 不一致，全部兜一遍） */
 export function isQuotaError(e){
@@ -64,6 +66,9 @@ export async function loadSettings(){
   const s = (await readFile()) || {};
   if (!s.parse) s.parse = { open: '☆', close: '★', regex: '' };
   if (!s.mt) s.mt = {};
+  s.keymap = normalizeKeymapConfig(s.keymap);
+  s.autoBrackets = s.autoBrackets !== false;
+  s.autoResumeSession = s.autoResumeSession !== false;
   cache = s;
   return cache;
 }
@@ -71,7 +76,21 @@ export async function loadSettings(){
 /** 保存设置(更新缓存)。返回 { ok, error? }；写失败不抛异常，见 writeFile 说明。 */
 export async function saveSettings(s){
   cache = s;
+  if (isTauri()) {
+    desktopWrite = desktopWrite.then(() => writeFile(s));
+    return desktopWrite;
+  }
   return await writeFile(s);
+}
+
+export async function saveWorkspaceModes(workspaceModes){
+  try {
+    const raw = cache || await loadSettings();
+    raw.workspaceModes = workspaceModes;
+    return await saveSettings(raw);
+  } catch (error) {
+    return { ok: false, error };
+  }
 }
 
 export function clearSettingsCache(){ cache = null; }

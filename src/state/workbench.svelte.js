@@ -1,29 +1,34 @@
 // src/state/workbench.svelte.js — 非阻塞底部工作台（跨文件搜索 / 译法查重 / 全部替换预览 / 标点规范化预览）
 
+import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { searchProjectDocs, findProjectInconsistencies } from '../core/project-search.js';
+import { makeMemberRefKey } from '../core/inconsistency-decisions.js';
+import { isPathInsideDir, relativeProjectPath } from '../core/project-root.js';
 import {
   buildReplacePlan,
   buildInconsistencyUnifyPlan,
   buildGlossaryMigrationPlan,
-  planReplaceCommit,
   commitReplaceEntries,
 } from '../core/replace-apply.js';
+import { buildMultiDocDiffPlan, buildRecordPackReviewPlan, validateDiffFileCommit } from '../core/diff-review.js';
+import { compareStat } from '../core/fileguard.js';
 import { collectNormalizable, NORM_RULES, NORM_IDS } from '../core/textnorm.js';
 import { computeDone } from '../core/parsers.js';
 import { platform } from '../platform/adapter.js';
-import { parseScriptText } from '../services/document-codec.js';
-import { openScriptPath, openProjectTreeEntry, scheduleDocAutosave } from '../services/document-service.js';
+import { projectEntryKey, scanProjectScripts } from '../services/project-indexer.js';
+import {
+  openScriptPath, openProjectTreeEntry, scheduleDocAutosave, openUnopenedDocForCrossFileEdit,
+  applyRecordPackDiffReview, takeBackgroundProofChanges,
+} from '../services/document-service.js';
 import { documentsStore } from './documents.svelte.js';
 import { settingsStore } from './settings.svelte.js';
-import { projectState } from './project.svelte.js';
+import { loadProjectOfflineRules, projectState } from './project.svelte.js';
+import { getInconsistencyProjectRoot, getInconsistencyScopeKey, loadInconsistencyDecisions } from './inconsistency.svelte.js';
 import { requestJumpToRow, editorState } from './editor.svelte.js';
 import { openWorkbench } from './workspace.svelte.js';
 import { toast } from './toast.svelte.js';
 import { bumpRowEditVersion } from './mt.svelte.js';
-import { snapshotDocForProof, recordBatchProofDiff, settleAllInputs } from './proof.svelte.js';
-
-const MAX_FOLDER_SCAN_FILES = 60;
-const SCRIPT_EXT_RE = /\.(txt|ks)$/i;
+import { snapshotDocForProof, recordBatchProofDiff, settleAllInputs, getChangesForDoc, seedChangesForDoc, flushProofSave } from './proof.svelte.js';
 
 export { NORM_RULES, NORM_IDS };
 
@@ -40,6 +45,15 @@ export const workbenchState = $state({
   dupScanning: false,
   dupGroups: [],
   dupScannedDocs: 0,
+  dupScopeKey: '',
+
+  diffScope: 'active',
+  diffReview: null,
+  diffPicked: {},
+  diffRowChoices: {},
+  diffGlossaryPicks: [],
+  diffPreviewing: false,
+  diffCommitting: false,
 
   // 全部替换预览
   replaceFind: '',
@@ -59,64 +73,16 @@ export const workbenchState = $state({
 });
 
 /** 收集用于跨文件搜索/查重的文档列表（已打开文档优先取内存最新 paras） */
-async function collectProjectDocs(includeFolder = false) {
-  const openList = documentsStore.list;
+async function collectProjectDocs(includeFolder = false, { maxFiles, isCancelled } = {}) {
+  const entries = includeFolder ? projectState.entries : [];
+  const openDocs = documentsStore.list;
   const activeId = documentsStore.activeId;
-  const docs = [];
-  const seenKeys = Object.create(null);
-
-  for (const d of openList) {
-    const key = String(d.path || d.key || d.relPath || d.name || d.id).replace(/\\/g, '/').toLowerCase();
-    seenKeys[key] = true;
-    docs.push({
-      name: d.relPath || d.name,
-      path: d.path || null,
-      relPath: d.relPath || '',
-      handle: d.browserHandle || null,
-      tabKey: d.id,
-      isCurrent: d.id === activeId,
-      paras: d.paras || [],
-    });
-  }
-
-  if (includeFolder && projectState.entries.length) {
-    let scanned = 0;
-    for (const ent of projectState.entries) {
-      if (scanned >= MAX_FOLDER_SCAN_FILES) break;
-      if (!ent || ent.kind !== 'file' || !SCRIPT_EXT_RE.test(ent.name || '')) continue;
-      const entRel = ent.relPath || ent.name;
-      const entKey = ent.path
-        ? String(ent.path).replace(/\\/g, '/').toLowerCase()
-        : String(ent.projectId ? `browser-dir:${ent.projectId}/${entRel}` : entRel).replace(/\\/g, '/').toLowerCase();
-      if (seenKeys[entKey]) continue;
-      seenKeys[entKey] = true;
-      scanned += 1;
-      try {
-        let rawText = '';
-        if (ent.path && platform.isDesktop()) {
-          const res = await platform.readFile({ path: ent.path });
-          rawText = res?.content || '';
-        } else if (ent.handle && typeof ent.handle.getFile === 'function') {
-          const f = await ent.handle.getFile();
-          const res = await platform.readFile(f);
-          rawText = res?.content || '';
-        }
-        if (!rawText) continue;
-        const parsed = parseScriptText(rawText);
-        docs.push({
-          name: entRel,
-          path: ent.path || null,
-          relPath: entRel,
-          projectId: ent.projectId || '',
-          handle: ent.handle || null,
-          tabKey: null,
-          isCurrent: false,
-          paras: parsed.paras || [],
-        });
-      } catch (e) { /* 跳过无法读取的文件 */ }
-    }
-  }
-  return docs;
+  const folderPath = projectState.folderPath;
+  const offlineRules = entries.length ? await loadProjectOfflineRules() : [];
+  const records = await scanProjectScripts({
+    entries, openDocs, activeId, folderPath, offlineRules, maxFiles, isCancelled, includeUnlistedOpenDocs: true,
+  });
+  return records.map((record) => ({ ...record, name: record.relPath || record.name }));
 }
 
 /** 执行跨文件全局搜索 */
@@ -174,188 +140,327 @@ export async function openWorkbenchTarget({ tabKey, path, relPath, projectId, ha
 
 /** 扫描译法不一致（同一原文多种译法） */
 export async function runInconsistencyScan() {
+  if (workbenchState.dupScanning) return;
+  const scopeKey = getInconsistencyScopeKey();
+  const root = getInconsistencyProjectRoot();
   workbenchState.dupScanning = true;
   try {
-    const docs = await collectProjectDocs(workbenchState.includeFolder);
+    const [docs] = await Promise.all([
+      collectProjectDocs(workbenchState.includeFolder),
+      loadInconsistencyDecisions(),
+    ]);
+    if (scopeKey !== getInconsistencyScopeKey()) return;
+    const reviewDocs = docs.map((doc) => {
+      const browserPrefix = doc.projectId ? `browser-dir:${doc.projectId}/` : '';
+      let relPath = doc.relPath || doc.name;
+      if (doc.path && root) {
+        relPath = isPathInsideDir(doc.path, root) ? relativeProjectPath(doc.path, root) : doc.path;
+      } else if (browserPrefix && doc.key.startsWith(browserPrefix)) {
+        relPath = doc.key.slice(browserPrefix.length);
+      }
+      const openDoc = doc.tabKey ? documentsStore.getById(doc.tabKey) : null;
+      return { ...doc, relPath, structureRevision: openDoc ? openDoc.structureRevision || 0 : undefined };
+    });
     workbenchState.dupScannedDocs = docs.length;
-    workbenchState.dupGroups = findProjectInconsistencies(docs);
+    workbenchState.dupGroups = findProjectInconsistencies(reviewDocs);
+    workbenchState.dupScopeKey = scopeKey;
     return workbenchState.dupGroups;
   } finally {
     workbenchState.dupScanning = false;
   }
 }
 
-/* ---------------- 全部替换预览与按字段原子落盘 ---------------- */
+/* ---------------- 差异审阅 ---------------- */
+
+const diffScopes = ['active', 'open', 'project'];
+let previewRevision = 0;
+let migrationInput = null;
+let activePreviewDocId = '';
+
+function syncLegacyReplace() {
+  const plan = workbenchState.diffReview;
+  const file = plan?.kind === 'record-pack' ? null : plan?.files.find((group) => !group.skipped);
+  workbenchState.replaceDocId = file?.docId || '';
+  workbenchState.replaceStructRev = file?.structRev || 0;
+  workbenchState.replacePicked = file ? workbenchState.diffPicked[file.fileKey] : [];
+  workbenchState.replacePlan = file ? {
+    field: file.field, rows: file.rows, defaultPicked: file.defaultPicked,
+    customKind: plan.kind === 'replace' ? undefined : plan.kind,
+    total: file.field === 'translation' ? file.rows.length : 0,
+    nameTotal: file.field === 'nameTr' ? file.rows.length : 0, grand: file.rows.length,
+  } : null;
+}
+
+function setReview(plan) {
+  workbenchState.diffReview = plan;
+  workbenchState.diffPicked = Object.fromEntries((plan?.files || []).map((file) => [file.fileKey, file.defaultPicked || []]));
+  workbenchState.diffRowChoices = { ...plan?.defaultChoices };
+  workbenchState.diffGlossaryPicks = plan?.defaultGlossaryPicks || [];
+  syncLegacyReplace();
+  if (plan) openWorkbench('replace');
+}
+
+export function clearDiffReview() {
+  if (workbenchState.diffCommitting) return;
+  previewRevision += 1;
+  workbenchState.diffPreviewing = false;
+  setReview(null);
+}
+
+async function previewMultiDoc({ kind, scope, title, subtitle, docId, buildDocPlan, includeDoc, validatePlan }) {
+  if (workbenchState.diffCommitting) return null;
+  const revision = ++previewRevision;
+  workbenchState.diffPreviewing = true;
+  setReview(null);
+  openWorkbench('replace');
+  try {
+    const docs = await collectProjectDocs(scope === 'project', {
+      maxFiles: Infinity,
+      isCancelled: () => previewRevision !== revision,
+    });
+    if (previewRevision !== revision) return null;
+    const candidates = docs.filter((doc) => !doc.entry?.recordKey
+      && (scope !== 'active' || doc.tabKey === docId)).flatMap((doc) => {
+      const live = doc.isOpen ? documentsStore.getById(doc.tabKey) : null;
+      if (doc.isOpen && (!live || live.recordKey)) return [];
+      if (live) settleAllInputs(live);
+      return [{
+        ...doc, fileKey: live?.id || doc.key, docId: live?.id,
+        structRev: live?.structureRevision || 0,
+        paras: live?.paras || doc.paras,
+        writebackDisabled: !!(live?.writebackDisabled ?? doc.writebackDisabled) || !!(live?.sourceLossy ?? doc.sourceLossy),
+      }];
+    });
+    const plan = buildMultiDocDiffPlan({ kind, scope, title, subtitle, docs: includeDoc ? candidates.filter(includeDoc) : candidates, buildDocPlan });
+    validatePlan?.(plan);
+    setReview(plan);
+    return plan;
+  } catch (e) {
+    if (previewRevision === revision) toast.warning(e?.message || '无法生成差异预览');
+    return null;
+  } finally {
+    if (previewRevision === revision) workbenchState.diffPreviewing = false;
+  }
+}
 
 export function previewReplacePlan(opts = {}) {
-  const doc = documentsStore.active;
-  if (!doc) {
-    toast.info('请先打开一份脚本再预览替换');
-    return null;
-  }
+  if (workbenchState.diffCommitting) return null;
   if (typeof opts.find === 'string') workbenchState.replaceFind = opts.find;
-  else if (!workbenchState.replaceFind && editorState.findQuery) {
-    workbenchState.replaceFind = editorState.findQuery;
-  }
+  else if (!workbenchState.replaceFind && editorState.findQuery) workbenchState.replaceFind = editorState.findQuery;
   if (typeof opts.replace === 'string') workbenchState.replaceWith = opts.replace;
-  else if (!workbenchState.replaceWith && editorState.replaceQuery) {
-    workbenchState.replaceWith = editorState.replaceQuery;
-  }
+  else if (!workbenchState.replaceWith && editorState.replaceQuery) workbenchState.replaceWith = editorState.replaceQuery;
   if (opts.scope) workbenchState.replaceScope = opts.scope;
   if (typeof opts.matchCase === 'boolean') workbenchState.replaceCase = opts.matchCase;
-
-  const q = workbenchState.replaceFind;
-  if (!q) {
-    workbenchState.replacePlan = null;
-    workbenchState.replacePicked = [];
+  const { replaceFind, replaceWith, replaceScope, replaceCase, diffScope } = workbenchState;
+  if (!replaceFind) {
+    clearDiffReview();
     return null;
   }
+  activePreviewDocId = opts.docId ?? documentsStore.activeId;
+  return previewMultiDoc({
+    kind: 'replace', scope: diffScope, title: `「${replaceFind}」→「${replaceWith}」`, docId: activePreviewDocId,
+    buildDocPlan: (doc) => buildReplacePlan(doc.paras, replaceFind, replaceWith, replaceScope, replaceCase),
+  });
+}
 
-  const plan = buildReplacePlan(
-    doc.paras,
-    q,
-    workbenchState.replaceWith,
-    workbenchState.replaceScope,
-    workbenchState.replaceCase,
-  );
-  workbenchState.replaceDocId = doc.id;
-  workbenchState.replaceStructRev = doc.structureRevision || 0;
-  workbenchState.replacePlan = plan;
-  workbenchState.replacePicked = plan.rows.map((r) => r.i);
-  openWorkbench('replace');
+export function previewUnifyInconsistency(group, targetTrans, { selectedRefs } = {}) {
+  if (!group || !targetTrans) return null;
+  const selected = selectedRefs ? new SvelteSet(selectedRefs.map(makeMemberRefKey)) : null;
+  const refs = (group.variants || []).filter((variant) => variant.trans !== targetTrans)
+    .flatMap((variant) => variant.refs || []).filter((ref) => !selected || selected.has(makeMemberRefKey(ref)));
+  const refsByFile = new SvelteMap();
+  for (const ref of refs) {
+    const key = projectEntryKey(ref) || ref.tabKey;
+    for (const identity of [key, ref.tabKey].filter(Boolean)) {
+      if (!refsByFile.has(identity)) refsByFile.set(identity, new SvelteMap());
+      refsByFile.get(identity).set(ref.rowIndex, ref);
+    }
+  }
+  const matched = new SvelteSet();
+  const refsFor = (doc) => refsByFile.get(doc.docId) || refsByFile.get(doc.key || projectEntryKey(doc));
+  return previewMultiDoc({
+    kind: 'inconsistency', scope: 'project', title: `「${group.orig}」→「${targetTrans}」`,
+    includeDoc: (doc) => Boolean(refsFor(doc)),
+    buildDocPlan(doc) {
+      const docRefs = refsFor(doc);
+      const plan = buildInconsistencyUnifyPlan(doc.paras, group.orig, targetTrans);
+      const rows = plan.rows.filter((row) => {
+        const ref = docRefs.get(row.i);
+        return ref && (ref.tabKey !== doc.docId || ref.structureRevision === undefined || ref.structureRevision === doc.structRev)
+          && String(doc.paras[row.i].id ?? row.i) === ref.id && (ref.trans === undefined || row.before === ref.trans);
+      });
+      if (rows.length !== docRefs.size) throw new Error('位置或译法已变化，请重新扫描后再统一');
+      for (const ref of docRefs.values()) matched.add(ref);
+      return { ...plan, rows, defaultPicked: rows.filter((row) => !row.approved).map((row) => row.i) };
+    },
+    validatePlan(plan) {
+      for (const file of plan.files) {
+        if (file.skipped) for (const ref of (refsFor(file)?.values() || [])) matched.add(ref);
+      }
+      if (refs.some((ref) => !matched.has(ref))) throw new Error('部分脚本已关闭或位置已变化，请重新扫描');
+    },
+  });
+}
+
+export function previewGlossaryMigration({ src, oldDst, newDst, kind = 'term', scope = 'open', docId = documentsStore.activeId } = {}) {
+  if (workbenchState.diffCommitting) return null;
+  if (!diffScopes.includes(scope)) return null;
+  migrationInput = { src, oldDst, newDst, kind, docId };
+  workbenchState.diffScope = scope;
+  return previewMultiDoc({
+    kind: 'glossary-migration', scope, docId, title: `「${oldDst}」→「${newDst}」`, subtitle: src,
+    buildDocPlan: (doc) => buildGlossaryMigrationPlan(doc.paras, { src, oldDst, newDst, kind }),
+  });
+}
+
+export function setDiffScope(scope) {
+  if (!diffScopes.includes(scope) || workbenchState.diffCommitting) return;
+  const kind = workbenchState.diffReview?.kind;
+  workbenchState.diffScope = scope;
+  if (kind === 'glossary-migration') return previewGlossaryMigration({ ...migrationInput, scope });
+  if (kind === 'replace') return previewReplacePlan({ replace: workbenchState.replaceWith, docId: activePreviewDocId });
+}
+
+export function openRecordPackDiffReview(input) {
+  if (workbenchState.diffCommitting) return null;
+  settleAllInputs(input.targetDoc);
+  settleAllInputs(input.recordDoc);
+  const plan = buildRecordPackReviewPlan(input);
+  if (!plan.ok) {
+    toast.warning(plan.reason);
+    return null;
+  }
+  clearDiffReview();
+  setReview({ ...plan, targetNamespace: input.targetNamespace });
   return plan;
+}
+
+export function toggleDiffFileRow(fileKey, rowIndex) {
+  const file = workbenchState.diffReview?.files.find((group) => group.fileKey === fileKey);
+  if (workbenchState.diffCommitting || !file || file.skipped || workbenchState.diffReview.kind === 'record-pack'
+    || !file.rows.some((row) => row.i === rowIndex)) return;
+  const picked = workbenchState.diffPicked[fileKey];
+  workbenchState.diffPicked[fileKey] = picked.includes(rowIndex)
+    ? picked.filter((i) => i !== rowIndex) : [...picked, rowIndex];
+  syncLegacyReplace();
+}
+
+export function selectAllDiffRows(selectAll) {
+  const plan = workbenchState.diffReview;
+  if (workbenchState.diffCommitting || !plan || plan.kind === 'record-pack') return;
+  workbenchState.diffPicked = Object.fromEntries(plan.files.map((file) => [
+    file.fileKey, selectAll && !file.skipped ? file.rows.map((row) => row.i) : [],
+  ]));
+  syncLegacyReplace();
 }
 
 export function toggleReplacePick(rowIndex) {
-  const has = workbenchState.replacePicked.includes(rowIndex);
-  workbenchState.replacePicked = has
-    ? workbenchState.replacePicked.filter((x) => x !== rowIndex)
-    : [...workbenchState.replacePicked, rowIndex];
+  const file = workbenchState.diffReview?.files.find((group) => !group.skipped);
+  if (file) toggleDiffFileRow(file.fileKey, rowIndex);
 }
 
-export function selectAllReplacePicks(selectAll) {
-  if (!workbenchState.replacePlan) return;
-  workbenchState.replacePicked = selectAll ? workbenchState.replacePlan.rows.map((r) => r.i) : [];
+export const selectAllReplacePicks = selectAllDiffRows;
+
+export function setRecordPackRowChoice(rowIndex, mode) {
+  const plan = workbenchState.diffReview;
+  if (workbenchState.diffCommitting || plan?.kind !== 'record-pack') return;
+  const row = plan.files[0].rows.find((item) => item.i === rowIndex);
+  if (!row || !['keep-local', 'take-pack', 'annotations-only'].includes(mode)
+    || (mode === 'annotations-only' && !row.hasAnnoDiff)) return;
+  workbenchState.diffRowChoices[rowIndex] = mode;
 }
 
-/** 按 replace-apply.js 硬约定校验并原子落盘（单次撤销 + 只写目标字段 + 仅译文写 human） */
-export function commitReplacePlan() {
-  const plan = workbenchState.replacePlan;
-  const doc = workbenchState.replaceDocId ? documentsStore.getById(workbenchState.replaceDocId) : null;
-  if (!doc || !plan || !plan.rows.length) return false;
-  if (!workbenchState.replacePicked.length) {
-    toast.info('请先勾选至少一条要替换的行');
-    return false;
-  }
-
-  settleAllInputs(doc);
-  if ((doc.structureRevision || 0) !== (workbenchState.replaceStructRev || 0)) {
-    toast.warning('文档结构在预览后已被重新解析，已中止替换以防错行，请重新预览');
-    return false;
-  }
-  const check = planReplaceCommit({
-    paras: doc.paras,
-    rows: plan.rows,
-    picked: workbenchState.replacePicked,
-    field: plan.field,
-  });
-
-  if (!check.ok) {
-    const msg = check.reason === 'row-missing'
-      ? `第 ${check.i + 1} 行已不存在，请重新生成替换预览`
-      : check.reason === 'readonly-name'
-        ? `第 ${check.i + 1} 行角色名为只读结构，已拒绝替换`
-        : `第 ${check.i + 1} 行在预览后已被改动，已中止提交以防覆盖，请重新预览`;
-    toast.warning(msg);
-    return false;
-  }
-
-  const snap = snapshotDocForProof(doc);
-  const indices = check.entries.map((e) => e.i);
-  documentsStore.pushUndo(doc.id, indices);
-  const applied = commitReplaceEntries(doc.paras, check.entries, check.field);
-
-  for (const i of applied) {
-    const p = doc.paras[i];
-    if (p) p.done = computeDone(p);
-    bumpRowEditVersion(doc.id, i);
-  }
-
-  recordBatchProofDiff(doc, snap, 'batch');
-  documentsStore.bumpRevision(doc.id);
-  documentsStore.markDirty(doc.id, true);
-  documentsStore.notify();
-  scheduleDocAutosave(doc);
-
-  toast.success(`已替换 ${applied.length} 行（可 Ctrl+Z 单次撤销）`);
-  // 刷新预览以反映最新状态（仅普通查找替换模式刷新，定向迁移预览提交后清空防混淆）
-  if (plan.customKind) {
-    workbenchState.replacePlan = null;
-    workbenchState.replacePicked = [];
-  } else {
-    previewReplacePlan();
-  }
-  return true;
+export function bulkRecordPackRowChoices(mode) {
+  const plan = workbenchState.diffReview;
+  if (workbenchState.diffCommitting || plan?.kind !== 'record-pack') return;
+  if (!['auto', 'keep-local', 'take-pack'].includes(mode)) return;
+  workbenchState.diffRowChoices = Object.fromEntries(plan.files[0].rows.map((row) => [
+    row.i, mode === 'auto'
+      ? (row.conflictKind === 'no-base' && row.hasTextDiff ? 'keep-local' : plan.defaultChoices[row.i])
+      : mode,
+  ]));
 }
 
-/** 预览统一当前文档中的同源异译条目（优先聚焦命中已打开文档；若含未打开文件则提示先打开） */
-export function previewUnifyInconsistency(group, targetTrans) {
-  if (!group || !targetTrans) return null;
-  const openRefs = [];
-  let unopenedCount = 0;
-  for (const v of group.variants || []) {
-    if (v.trans === targetTrans) continue;
-    for (const ref of v.refs || []) {
-      if (ref.tabKey && documentsStore.getById(ref.tabKey)) openRefs.push(ref);
-      else unopenedCount += 1;
-    }
-  }
-  const targetDocId = openRefs[0]?.tabKey || documentsStore.activeId;
-  const doc = targetDocId ? documentsStore.getById(targetDocId) : null;
-  if (!doc) {
-    toast.info('涉及的脚本尚未打开，请先点击文件标签打开后再生成统一替换预览');
-    return null;
-  }
-  documentsStore.activate(doc.id);
-  const plan = buildInconsistencyUnifyPlan(doc.paras, group.orig, targetTrans);
-  if (!plan.rows.length) {
-    if (unopenedCount > 0) {
-      toast.info(`当前已打开脚本中无需统一；另有 ${unopenedCount} 处位于未打开文件，请先点击文件芯片打开`);
+export function toggleDiffGlossaryPick(key) {
+  if (workbenchState.diffCommitting || !workbenchState.diffReview?.defaultGlossaryPicks?.includes(key)) return;
+  const picks = workbenchState.diffGlossaryPicks;
+  workbenchState.diffGlossaryPicks = picks.includes(key) ? picks.filter((item) => item !== key) : [...picks, key];
+}
+
+export async function commitDiffReview() {
+  const plan = workbenchState.diffReview;
+  if (!plan || workbenchState.diffCommitting) return false;
+  workbenchState.diffCommitting = true;
+  try {
+    if (plan.kind === 'record-pack') {
+      if (!await applyRecordPackDiffReview(plan, workbenchState.diffRowChoices, workbenchState.diffGlossaryPicks)) return false;
     } else {
-      toast.info('当前文档中该句已统一为此译法');
+      const targets = [];
+      for (const file of plan.files) {
+        const picked = workbenchState.diffPicked[file.fileKey];
+        if (file.skipped || !picked?.length) continue;
+        const doc = file.isOpen ? documentsStore.getById(file.docId) : await openUnopenedDocForCrossFileEdit(file);
+        if (!doc) throw new Error(`无法安全载入「${file.name}」，请重新预览`);
+        targets.push({ file, picked, doc });
+      }
+      if (!targets.length) return false;
+      await Promise.all(targets.map(async ({ doc }) => {
+        let changed = false;
+        if (doc.path && doc.fileStat) {
+          const stat = await platform.fileStat(doc.path);
+          changed = !stat || compareStat(doc.fileStat, stat).changed;
+        } else if (doc.browserHandle && plan.scope !== 'active') {
+          const file = await doc.browserHandle.getFile();
+          const read = await platform.readFile(file);
+          changed = read.lossy || read.content !== doc.rawText;
+        }
+        if (changed) throw new Error(`「${doc.name}」磁盘文件已变化，请重新打开并预览`);
+      }));
+
+      // 所有会话在同一同步批次中完成最终检查，验证全部通过后再写入。
+      const prepared = targets.map(({ file, picked, doc }) => {
+        settleAllInputs(doc);
+        const live = documentsStore.getById(doc.id);
+        const check = validateDiffFileCommit(file, live, picked, plan.scope);
+        const newlyApproved = plan.kind !== 'replace' && file.rows.some((row) => picked.includes(row.i)
+          && !row.approved && live?.paras[row.i]?.pr?.status === 'approved');
+        if (live !== doc || !check.ok || newlyApproved) throw new Error(`「${file.name}」在预览后已变化，请重新预览`);
+        return { doc, check };
+      });
+      let updated = 0;
+      const proofSaves = [];
+      for (const { doc, check } of prepared) {
+        const backgroundChanges = takeBackgroundProofChanges(doc);
+        if (backgroundChanges && !getChangesForDoc(doc.id).length) seedChangesForDoc(doc, backgroundChanges);
+        const snap = snapshotDocForProof(doc);
+        documentsStore.pushUndo(doc.id, check.entries.map((entry) => entry.i), { includePr: true });
+        const applied = commitReplaceEntries(doc.paras, check.entries, check.field);
+        for (const i of applied) {
+          doc.paras[i].done = computeDone(doc.paras[i]);
+          bumpRowEditVersion(doc.id, i);
+        }
+        recordBatchProofDiff(doc, snap, 'batch');
+        documentsStore.bumpRevision(doc.id);
+        documentsStore.markDirty(doc.id, true);
+        scheduleDocAutosave(doc);
+        if (backgroundChanges) proofSaves.push(flushProofSave(doc));
+        updated += applied.length;
+      }
+      documentsStore.notify();
+      await Promise.all(proofSaves);
+      toast.success(`已在 ${prepared.length} 份脚本中更新 ${updated} 行，各文档均支持 Ctrl+Z 撤销`);
     }
-    return null;
+    setReview(null);
+    return true;
+  } catch (e) {
+    toast.warning(e?.message || '差异提交失败，请重新预览');
+    return false;
+  } finally {
+    workbenchState.diffCommitting = false;
   }
-  workbenchState.replaceDocId = doc.id;
-  workbenchState.replaceStructRev = doc.structureRevision || 0;
-  workbenchState.replacePlan = plan;
-  workbenchState.replacePicked = plan.defaultPicked.slice();
-  openWorkbench('replace');
-  if (unopenedCount > 0) {
-    toast.info(`已生成「${doc.name}」的统一预览（默认跳过已定稿行）；另有 ${unopenedCount} 处位于未打开文件`);
-  }
-  return plan;
 }
 
-/** 预览当前文档中旧术语/旧译名向新译法的安全迁移 */
-export function previewGlossaryMigration({ src, oldDst, newDst, kind = 'term' } = {}) {
-  const doc = documentsStore.active;
-  if (!doc) {
-    toast.info('请先打开一份脚本再预览旧译法迁移');
-    return null;
-  }
-  const plan = buildGlossaryMigrationPlan(doc.paras, { src, oldDst, newDst, kind });
-  if (!plan.rows.length) {
-    toast.info(`当前文档「${doc.name}」中没有需要从「${oldDst}」迁移的未更改条目`);
-    return null;
-  }
-  workbenchState.replaceDocId = doc.id;
-  workbenchState.replaceStructRev = doc.structureRevision || 0;
-  workbenchState.replacePlan = plan;
-  workbenchState.replacePicked = plan.defaultPicked.slice();
-  openWorkbench('replace');
-  return plan;
-}
+export const commitReplacePlan = commitDiffReview;
 
 /* ---------------- 标点规范化预览与单次撤销应用 ---------------- */
 
@@ -367,7 +472,7 @@ export function previewNormalizePlan(customRules) {
   }
   const rules = Array.isArray(customRules) ? customRules : settingsStore.current.customNormRules || [];
   try {
-    const items = collectNormalizable(doc.paras, workbenchState.normEnabledIds, rules);
+    const items = collectNormalizable(doc.paras, workbenchState.normEnabledIds, rules, doc.tokenProfile);
     workbenchState.normDocId = doc.id;
     workbenchState.normItems = items;
     workbenchState.normPicked = items.map((x) => x.i);
@@ -414,6 +519,7 @@ export function commitNormalizePlan() {
   for (const item of targets) {
     const p = doc.paras[item.i];
     if (!p || p.translation !== item.from) continue;
+    if (p.readOnly) continue;
     p.translation = item.to;
     p.src = 'human';
     p.done = computeDone(p);

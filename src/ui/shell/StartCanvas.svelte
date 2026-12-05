@@ -2,12 +2,20 @@
   import Icon from '../primitives/Icon.svelte';
   import Button from '../primitives/Button.svelte';
   import { documentsStore } from '../../state/documents.svelte.js';
+  import { describeResumeTarget } from '../../core/session-resume.js';
+  import { platform } from '../../platform/adapter.js';
   import { projectState } from '../../state/project.svelte.js';
+  import { getLastSession } from '../../state/session-resume.svelte.js';
   import { appCommands, currentCommandContext } from '../../state/app-commands.js';
   import { openDroppedFiles, openScriptPath } from '../../services/document-service.js';
   import { toast } from '../../state/toast.svelte.js';
 
+  let { resumeReady = false, resumeBusy = false, onresume } = $props();
   let dragging = $state(false);
+  const resumeTarget = $derived(resumeReady && !documentsStore.list.length
+    ? describeResumeTarget(getLastSession())
+    : null);
+  const isDesktop = platform.isDesktop();
 
   function loadDemoScript() {
     documentsStore.open({
@@ -88,6 +96,20 @@
 
     <div class="grid">
       <div class="actions-col">
+        {#if resumeTarget}
+          <div class="resume-card">
+            <div class="entry-copy">
+              <strong>继续上次工作</strong>
+              <span>{resumeTarget.title}</span>
+              {#if isDesktop && resumeTarget.subtitle}
+                <small>{resumeTarget.subtitle}</small>
+              {:else if !isDesktop}
+                <small>请选择同名脚本以回到上次的停笔行</small>
+              {/if}
+            </div>
+            <Button size="sm" busy={resumeBusy} onclick={onresume}>继续</Button>
+          </div>
+        {/if}
         <button
           type="button"
           class="entry-card primary"
@@ -271,6 +293,26 @@
 
   .entry-card.primary:hover {
     border-color: var(--accent);
+  }
+
+  .resume-card {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: var(--sp-3) var(--sp-4);
+    border: 1px solid var(--accent-border);
+    border-radius: var(--r-md);
+    background: var(--surface-panel);
+  }
+
+  .resume-card .entry-copy {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .resume-card .entry-copy > span {
+    color: var(--ink);
+    font-size: var(--fs-body);
   }
 
   .entry-icon {

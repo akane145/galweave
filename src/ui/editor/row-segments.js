@@ -24,7 +24,7 @@ export function formatTokenLabel(raw) {
  * @param {Record<string, string>} [terms] 术语表词条映射
  * @returns {Array<{type:'text'|'token'|'term'|'mark', text:string, role?:string, label?:string, dst?:string}>}
  */
-export function buildRowSegments(rowIndex, content, matches = [], terms = {}) {
+export function buildRowSegments(rowIndex, content, matches = [], terms = {}, profile) {
   const src = String(content ?? '');
   if (!src) return [];
 
@@ -44,7 +44,7 @@ export function buildRowSegments(rowIndex, content, matches = [], terms = {}) {
 
   // 1) 引擎控制符（来自 tokenizeInline）：始终原子保留，优先级最高（3），搜索命中叠加到 matched 标记上
   const tokenSpans = [];
-  const tokens = tokenizeInline(src);
+  const tokens = tokenizeInline(src, profile);
   let cursor = 0;
   for (const tok of tokens) {
     const val = String(tok?.value ?? '');

@@ -250,6 +250,12 @@
           {#each switches as { key, label } (key)}
             <label class="check"><input type="checkbox" bind:checked={active[key]} />{label}</label>
           {/each}
+          {#if provider === 'llm'}
+            <label class="check">
+              <input type="checkbox" bind:checked={llm.useFullGlossary} />
+              发送全量术语表（默认仅发送当前窗口命中的术语/人名，更省 Token）
+            </label>
+          {/if}
         </div>
         <h4>采样参数</h4>
         <div class="fields">

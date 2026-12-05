@@ -27,6 +27,7 @@ export function replaceAllInParasDeltas(paras, q, rep, scope, cs){
   let total = 0, nameTotal = 0;
   for (let i = 0; i < paras.length; i++){
     const p = paras[i];
+    if (p.readOnly) continue;
     let touched = false;
     let nextTranslation = p.translation;
     let nextNameTr = p.nameTr;

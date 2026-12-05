@@ -216,6 +216,7 @@ export function patchFromSnapshot(snapshot, paras){
     const occ = seenOrig.get(orig) || 0;
     seenOrig.set(orig, occ + 1);
     const slot = takeSnapshotSlot(grouped.get(orig), occ);
+    if (p.readOnly) return;
     const tr = slot ? slot.value.tr : '';
     const nameTr = slot ? slot.value.nameTr : '';
     if (p.isName){

@@ -68,12 +68,12 @@ export function charWidth(ch){
  * 受保护的非换行控制符（如 `%fName[n]More;`、`[np]`、`%p10;`）作为原子零宽单元保留，绝不被拆断。
  * @returns {Array<{units:Array<{text:string, width:number, start:number, end:number, protected:boolean}>, width:number}>}
  */
-function splitVisualParagraphs(str){
+function splitVisualParagraphs(str, profile){
   const s = typeof str === 'string' ? str : String(str == null ? '' : str);
   if (!s) return [];
   const paragraphs = [{ units: [], width: 0 }];
   let cur = paragraphs[0];
-  for (const tok of tokenizeInline(s)){
+  for (const tok of tokenizeInline(s, profile)){
     if (tok.protected){
       if (tok.role === 'line-break'){
         cur = { units: [], width: 0 };
@@ -118,11 +118,11 @@ function splitVisualParagraphs(str){
  * 受保护控制符不计宽度，存在显式换行时取最长单行宽度。
  * @returns {number} 可为小数（例如 "AB" → 1.0）
  */
-export function visualWidth(str){
+export function visualWidth(str, profile){
   const s = typeof str === 'string' ? str : String(str == null ? '' : str);
   if (!s) return 0;
   let maxW = 0;
-  for (const para of splitVisualParagraphs(s)){
+  for (const para of splitVisualParagraphs(s, profile)){
     if (para.width > maxW) maxW = para.width;
   }
   return maxW;
@@ -198,10 +198,10 @@ const BREAK_BEFORE = new Set('（(「『【《〈〔［｛'.split(''));
  *
  * @returns {{before:string, after:string, at:number}|null} at 为 UTF-16 下标
  */
-export function suggestBreak(text, limit){
+export function suggestBreak(text, limit, profile){
   const s = typeof text === 'string' ? text : String(text == null ? '' : text);
   if (!s || !(limit > 0)) return null;
-  const paragraphs = splitVisualParagraphs(s);
+  const paragraphs = splitVisualParagraphs(s, profile);
   const overPara = paragraphs.find((p) => p.width > limit);
   if (!overPara) return null;
 
@@ -264,12 +264,12 @@ export function suggestBreak(text, limit){
  * @param {number} limit
  * @returns {Array<{text:string, width:number, over:boolean}>}
  */
-export function wrapTextByWidth(text, limit){
+export function wrapTextByWidth(text, limit, profile){
   const s = typeof text === 'string' ? text : String(text == null ? '' : text);
   if (!s) return [];
   const max = Number(limit);
   const hasLimit = Number.isFinite(max) && max > 0;
-  const paragraphs = splitVisualParagraphs(s);
+  const paragraphs = splitVisualParagraphs(s, profile);
   const lines = [];
 
   for (const para of paragraphs){

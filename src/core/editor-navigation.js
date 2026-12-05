@@ -1,16 +1,18 @@
 // 编辑与校对导航的纯逻辑，不依赖 DOM。
 import { tokenizeInline } from './universal-parser.js';
+import { eventToShortcut, navigationShortcuts, normalizeShortcut, SUGGEST_SHORTCUT } from './keymap.js';
 
-export function nextMissingControlToken(sourceText, transText){
-  const srcTokens = tokenizeInline(String(sourceText || '')).filter(t => t.protected);
+export function nextMissingControlToken(sourceText, transText, profile){
+  const srcTokens = tokenizeInline(String(sourceText || ''), profile).filter(t => t.protected);
   if (!srcTokens.length) return null;
+  const key = value => profile === 'renpy' ? value : value.toLowerCase();
   const have = new Map();
-  for (const t of tokenizeInline(String(transText || '')).filter(x => x.protected)) {
-    const k = String(t.value).toLowerCase();
+  for (const t of tokenizeInline(String(transText || ''), profile).filter(x => x.protected)) {
+    const k = key(t.value);
     have.set(k, (have.get(k) || 0) + 1);
   }
   for (const t of srcTokens) {
-    const k = String(t.value).toLowerCase();
+    const k = key(t.value);
     const n = have.get(k) || 0;
     if (n > 0) have.set(k, n - 1);
     else return t.value;
@@ -27,7 +29,7 @@ export function nextMissingControlToken(sourceText, transText){
 export function detectSuggestedBreakToken(para, opts = {}){
   // 离线格式档案在默认写回门禁下严格要求受保护控制符序列一致，禁止自动追加额外断行记号导致写回报错
   if (opts?.strictOfflineControls || para?.offlineKey !== undefined) return null;
-  const srcBreak = tokenizeInline(String(para?.content || ''))
+  const srcBreak = tokenizeInline(String(para?.content || ''), opts.tokenProfile ?? para?.tokenProfile)
     .find((t) => t.protected && t.role === 'line-break');
   if (srcBreak) return srcBreak.value;
   if (opts?.allowNewline) return '\n';
@@ -37,7 +39,7 @@ export function detectSuggestedBreakToken(para, opts = {}){
     for (let i = 0; i < limit; i++){
       const row = opts.docParas[i];
       if (!row?.content) continue;
-      for (const tok of tokenizeInline(String(row.content))){
+      for (const tok of tokenizeInline(String(row.content), opts.tokenProfile ?? row.tokenProfile)){
         if (tok.protected && tok.role === 'line-break'){
           found.add(tok.value);
           if (found.size > 1) return null;
@@ -49,10 +51,12 @@ export function detectSuggestedBreakToken(para, opts = {}){
   return null;
 }
 
-export function editorKeyAction(e, suggestionsOpen = false){
-  if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return null;
-  if (e.key === 'Tab') return e.shiftKey ? 'previous' : suggestionsOpen ? 'suggest' : 'next';
-  if (e.key === 'Enter' && !e.shiftKey) return 'next';
+export function editorKeyAction(e, suggestionsOpen = false, navScheme = 'enter'){
+  if (e.defaultPrevented) return null;
+  const chord = eventToShortcut(e);
+  if (chord === 'shift+tab') return 'previous';
+  if (chord === normalizeShortcut(SUGGEST_SHORTCUT)) return suggestionsOpen ? 'suggest' : 'next';
+  if (chord === normalizeShortcut(navigationShortcuts(navScheme).next)) return 'next';
   return null;
 }
 

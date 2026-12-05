@@ -1,5 +1,7 @@
 // src/state/editor.svelte.js — 主编辑舞台运行时状态（查找命中、输入建议、跳行请求、术语/片段挂点）
 
+import { closeDeliveryChecklist } from './workspace.svelte.js';
+
 export const editorState = $state({
   // 本文件查找与替换
   findQuery: '',
@@ -33,6 +35,7 @@ export function setSpeakerFilter(name = '') {
 }
 
 export function requestJumpToRow(rowIndex, opts = {}) {
+  closeDeliveryChecklist();
   editorState.jumpDocId = typeof opts.docId === 'string' ? opts.docId : '';
   editorState.jumpRowIndex = Math.max(0, Math.floor(Number(rowIndex) || 0));
   editorState.jumpFocus = opts.focus !== false;

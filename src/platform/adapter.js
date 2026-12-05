@@ -6,28 +6,11 @@
 //   3. 支持依赖注入（createPlatformAdapter(overrides)），让纯逻辑单测无需真实文件系统或 WebView。
 
 import * as fsx from '../core/fs.js';
+import { ancestorDirs, dirnameOf, isPathInsideDir, normalizePath, resolveProjectRootForPath } from '../core/project-root.js';
 
-/** 规范化路径分隔符，保留合法尾部空格与盘根（C:/ 或 /），其余路径去尾部多余斜杠 */
-export function normalizePath(p) {
-  if (!p) return '';
-  const unified = String(p).replace(/\\/g, '/');
-  if (unified === '/' || /^[A-Za-z]:\/+$/.test(unified)) {
-    return unified.startsWith('/') ? '/' : `${unified.slice(0, 2)}/`;
-  }
-  return unified.replace(/\/+$/, '');
-}
+export { dirnameOf, normalizePath };
 
-/** 从文件路径提取所在目录（无路径返回 null，盘根文件返回 C:/ 或 /） */
-export function dirnameOf(filePath) {
-  const norm = normalizePath(filePath);
-  if (!norm) return null;
-  const idx = norm.lastIndexOf('/');
-  if (idx < 0) return null;
-  if (idx === 0) return '/';
-  const head = norm.slice(0, idx);
-  if (/^[A-Za-z]:$/.test(head)) return `${head}/`;
-  return head;
-}
+const PROJECT_ANCHORS = ['glossary.json', '.galweave/tm.json', '.galweave/project.json'];
 
 /** 判断存储键是否属于跨设备记录包隔离命名空间 */
 export function isRecordNamespace(key) {
@@ -42,7 +25,7 @@ export function isRecordNamespace(key) {
  * @param {boolean} desktop
  * @returns {{ mode: 'record'|'desktop'|'browser', stateKey: string, projectDir: string|null, portableKey: string }}
  */
-export function resolveStorageNamespace(doc, desktop) {
+export function resolveStorageNamespace(doc, desktop, opts = {}) {
   const d = doc || {};
   if (d.recordKey) {
     const portableKey = isRecordNamespace(d.recordKey) ? d.recordKey : `record:${d.recordKey}`;
@@ -59,7 +42,10 @@ export function resolveStorageNamespace(doc, desktop) {
     return {
       mode: 'desktop',
       stateKey: norm + suffix,
-      projectDir: dirnameOf(norm),
+      projectDir: resolveProjectRootForPath(norm, {
+        openFolderPath: opts.projectRoot ?? d.projectRoot,
+        probedRoot: opts.probedRoot ?? d.probedRoot,
+      }),
       portableKey: '',
     };
   }
@@ -104,6 +90,8 @@ export function createPlatformAdapter(overrides = {}) {
     saveFileDialog: fsx.saveFileDialog,
     getAppDir: fsx.getAppDir,
     loadState: fsx.savedState,
+    readSavedStateReadOnly: fsx.readSavedStateReadOnly,
+    readProofStateReadOnly: fsx.readProofStateReadOnly,
     saveState: fsx.saveState,
     clearState: fsx.removeSavedState,
     kvGet: fsx.kvGet,
@@ -112,13 +100,71 @@ export function createPlatformAdapter(overrides = {}) {
     ...overrides,
   };
 
+  let activeProjectRootGetter;
+  const probedRoots = new Map();
+  const pendingProbes = new Map();
+
+  function projectRootFor(doc, opts) {
+    return opts?.projectRoot ?? doc?.projectRoot ?? activeProjectRootGetter?.(doc);
+  }
+
+  function namespaceFor(doc, opts) {
+    const desktop = !!io.isTauri();
+    if (!desktop || !doc?.path || doc.recordKey) return resolveStorageNamespace(doc, desktop, opts);
+    return resolveStorageNamespace(doc, desktop, {
+      projectRoot: projectRootFor(doc, opts),
+      probedRoot: opts?.probedRoot ?? doc.probedRoot ?? probedRoots.get(dirnameOf(doc.path)),
+    });
+  }
+
+  function sidecarKey(docOrKey) {
+    if (typeof docOrKey !== 'string') return namespaceFor(docOrKey).stateKey;
+    return io.isTauri() && fsx.isAbsPath(docOrKey) ? normalizePath(docOrKey) : docOrKey;
+  }
+
+  async function findProjectAnchor(dir) {
+    for (const ancestor of ancestorDirs(dir)) {
+      const prefix = ancestor.endsWith('/') ? ancestor : `${ancestor}/`;
+      const metadata = await Promise.allSettled(PROJECT_ANCHORS.map(async (anchor) => io.fileMeta(prefix + anchor)));
+      if (metadata.some((result) => result.status === 'fulfilled' && result.value?.exists)) return ancestor;
+    }
+    return null;
+  }
+
+  function probeProjectRoot(filePath) {
+    if (!io.isTauri() || !fsx.isAbsPath(filePath)) return Promise.resolve(null);
+    const dir = dirnameOf(filePath);
+    if (!pendingProbes.has(dir)) {
+      const pending = findProjectAnchor(dir).then((root) => {
+        if (root) probedRoots.set(dir, root);
+        else probedRoots.delete(dir);
+        return root;
+      }).finally(() => pendingProbes.delete(dir));
+      pendingProbes.set(dir, pending);
+    }
+    return pendingProbes.get(dir);
+  }
+
   return {
     isDesktop() {
       return !!io.isTauri();
     },
 
-    namespaceFor(doc) {
-      return resolveStorageNamespace(doc, !!io.isTauri());
+    namespaceFor,
+    probeProjectRoot,
+
+    setActiveProjectRootGetter(getter) {
+      activeProjectRootGetter = getter;
+    },
+
+    async resolveProjectNamespace(doc) {
+      const ns = namespaceFor(doc);
+      if (ns.mode === 'desktop' && !isPathInsideDir(doc.path, projectRootFor(doc))
+        && !isPathInsideDir(doc.path, doc.probedRoot) && !probedRoots.has(dirnameOf(doc.path))) {
+        await probeProjectRoot(doc.path);
+        return namespaceFor(doc);
+      }
+      return ns;
     },
 
     readFile(source) {
@@ -213,6 +259,16 @@ export function createPlatformAdapter(overrides = {}) {
       const ns = resolveStorageNamespace(doc, !!io.isTauri());
       if (!ns.stateKey) return Promise.resolve(null);
       return io.loadState(ns.stateKey);
+    },
+
+    readProgressReadOnly(docOrKey) {
+      const key = sidecarKey(docOrKey);
+      return key ? io.readSavedStateReadOnly(key) : Promise.resolve(null);
+    },
+
+    readProofReadOnly(docOrKey) {
+      const key = sidecarKey(docOrKey);
+      return key ? io.readProofStateReadOnly(key) : Promise.resolve(null);
     },
 
     saveProgress(doc, paras) {

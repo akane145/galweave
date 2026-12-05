@@ -4,6 +4,7 @@
   import ProofFilterBar from './ProofFilterBar.svelte';
   import Icon from '../primitives/Icon.svelte';
   import Button from '../primitives/Button.svelte';
+  import { activeSceneForRow, extractSceneOutline } from '../../core/scene-outline.js';
   import { createRowHeightModel } from '../../core/virtuallist.js';
   import { computeMatches, replaceOnce } from '../../core/search.js';
   import { termEntries } from '../../core/qa.js';
@@ -20,6 +21,8 @@ import { selectionFor } from '../../core/editor-navigation.js';
     noteRowInput,
     toggleRowApprove,
     toggleRowIssue,
+    toggleRowPin,
+    projectNavigation,
     setProofFilter,
     rowMatchesProofFilter,
   } from '../../state/proof.svelte.js';
@@ -78,6 +81,11 @@ import { selectionFor } from '../../core/editor-navigation.js';
     return computeSpeakerColWidth(paras);
   });
   const activeRowIndex = $derived(documentsStore.activeRowIndex);
+  const sceneOutline = $derived.by(() => {
+    void documentsStore.contentVersion;
+    return extractSceneOutline(paras, { rawText: doc?.rawText || '' });
+  });
+  const activeScene = $derived(activeSceneForRow(sceneOutline, activeRowIndex));
   const proofEnabled = $derived.by(() => {
     void documentsStore.listVersion;
     void documentsStore.contentVersion;
@@ -480,7 +488,7 @@ import { selectionFor } from '../../core/editor-navigation.js';
 
   function handleTransInput(i, value, forceUndo = false) {
     const p = paras[i];
-    if (!p) return;
+    if (!p || p.readOnly) return;
     noteRowInput(doc, i);
     const nextTrans = p.brackets ? `「${value}」` : value;
     documentsStore.editRow(
@@ -552,7 +560,7 @@ import { selectionFor } from '../../core/editor-navigation.js';
   function handleClearRow(i, expectedDocId) {
     if (expectedDocId && doc?.id !== expectedDocId) return;
     const p = paras[i];
-    if (!p) return;
+    if (!p || p.readOnly) return;
     if (p.isName) {
       if (p.hasNameSlot === false) return;
       noteRowInput(doc, i);
@@ -570,7 +578,7 @@ import { selectionFor } from '../../core/editor-navigation.js';
   function handleCopyOrigToTrans(i, expectedDocId) {
     if (expectedDocId && doc?.id !== expectedDocId) return;
     const p = paras[i];
-    if (!p || p.isName) return;
+    if (!p || p.isName || p.readOnly) return;
     noteRowInput(doc, i);
     documentsStore.editRow(doc.id, i, { translation: p.content, src: 'human' }, { recordUndo: true });
     bumpRowEditVersion(doc.id, i);
@@ -655,11 +663,13 @@ import { selectionFor } from '../../core/editor-navigation.js';
       src: p?.src || '',
       done: !!p?.done,
       proofStatus: p?.pr?.status || 'pending',
+      bookmarked: !!p?.pr?.pinned,
       annotations: p?.pr?.annotations?.length ? p.pr.annotations : EMPTY_ANNOS,
     };
   }
 
   const visibleSlots = $derived.by(() => {
+    void proofState.version;
     void documentsStore.contentVersion;
     void documentsStore.structureVersion;
     const arr = [];
@@ -800,6 +810,18 @@ import { selectionFor } from '../../core/editor-navigation.js';
     </div>
   {/if}
 
+  {#if activeScene}
+    <button type="button" class="scene-breadcrumb"
+      onclick={() => {
+        projectNavigation.tab = 'outline';
+        workspace.zenMode = false;
+        workspace.projectDrawerOpen = true;
+      }}>
+      <span>当前场景：{activeScene.title}</span>
+      <span class="tabular">· {activeScene.doneRows}/{activeScene.totalRows}</span>
+    </button>
+  {/if}
+
   <div
     bind:this={scrollEl}
     class="scroll-host"
@@ -824,6 +846,8 @@ import { selectionFor } from '../../core/editor-navigation.js';
         src={item.src}
         done={item.done}
         proofStatus={item.proofStatus}
+        pinned={item.bookmarked}
+        ontogglepin={(idx) => toggleRowPin(idx, doc)}
         active={activeRowIndex === item.idx}
         proofEnabled={proofEnabled}
         split={workspace.editorLayout === 'split'}
@@ -856,6 +880,24 @@ import { selectionFor } from '../../core/editor-navigation.js';
 </div>
 
 <style>
+  .scene-breadcrumb {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: var(--sp-1) var(--sp-4);
+    border: 0;
+    border-bottom: 1px solid var(--border-hair);
+    text-align: start;
+    background: var(--surface-base);
+    color: var(--ink-mid);
+    font: inherit;
+    font-size: var(--fs-caption);
+    cursor: pointer;
+  }
+  .scene-breadcrumb:hover { color: var(--ink-hi); background: var(--ov-hover); }
+  .scene-breadcrumb span:first-child { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .stage-wrap {
     flex: 1;
     min-height: 0;

@@ -169,7 +169,7 @@ export function computeDone(p){
   if (!p) return false;
   if (p.isName) return (p.nameTr || '').trim() !== '';
   if (!transValue(p).trim()) return false;
-  return p.mirror ? !isPlaceholderTrans(p) : true;
+  return p.mirror || p.mirrorPlaceholder ? !isPlaceholderTrans(p) : true;
 }
 
 // 名字行判定: 编号命中配置的名字行正则(如 NAME|n、N 后缀) —— 正文本身就是说话人,
@@ -334,12 +334,14 @@ export function parseFile(text){
     }
   }
   if (cur.length) blocks.push(cur);
+  let unparsedLineCount = 0;
   const paras = blocks.map(b => {
     // 注释/元信息行(#、;、//、% 开头,如 #NOTTRANS)不作为原文/译文:
     // 从块里剥离,附着到段落(p.comments),导出时还原回原文行之前。
     // 否则编辑器会把 #NOTTRANS 当原文行,真正的正文提取不出来。
     const comments = b.filter(isCommentLine);
     const content = b.filter(ln => !isCommentLine(ln));
+    unparsedLineCount += Math.max(0, content.length - 2);
     const origLine = content[0] || b[0]; // 无正文行时退化为原块首行(纯注释块)
     let nameTr = '', translation = '';
     if (content[1]){
@@ -357,7 +359,7 @@ export function parseFile(text){
   // 空行结尾意味着末尾至少两个空元素(如 "...\n\n" → ['…','',''] 或 "...\r\n\r\n" → ['…','',''])。
   const n = raw.length;
   const trailingBlank = n >= 2 && raw[n - 1] === '' && raw[n - 2] === '' && blocks.length > 0;
-  return { paras, nl, trailingBlank };
+  return { paras, nl, trailingBlank, unparsedLineCount };
 }
 
 // 构造 ★ 译文行前缀:段数与原文一致,说话人段用可编辑的 nameTr(标记字符用配置的 close)
@@ -562,7 +564,7 @@ export function mergeSavedStateWithReport(fresh, saved){
         }
       }
     }
-    if (!q) return p;
+    if (!q || p.readOnly) return p;
     const out = Object.assign({}, p);
     let rowChanged = false;
     let rowConflict = false;

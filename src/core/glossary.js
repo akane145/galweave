@@ -245,6 +245,7 @@ export function recordNameIfNew(names, srcName, trName){
  * `label`/`hint` 供面板渲染，`max` 是长度上限（防止把整篇人物小传贴进去）。
  */
 export const PERSONA_FIELDS = [
+  { key: 'displayName', label: '显示名', hint: '如：艾琳（角色变量 e）', max: 80 },
   { key: 'gender',  label: '性别 / 年龄',   hint: '如：女 / 17 岁', max: 40 },
   { key: 'firstPerson', label: '自称',      hint: '如：ボク、私、俺', max: 40 },
   { key: 'tone',    label: '语气 / 口吻',   hint: '如：冷峻干练、关西腔、傲娇', max: 80 },

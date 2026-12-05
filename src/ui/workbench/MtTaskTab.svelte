@@ -3,7 +3,8 @@
   import { documentsStore } from '../../state/documents.svelte.js';
   import { requestJumpToRow } from '../../state/editor.svelte.js';
   import {
-    IS_NO_MT, getMtTaskView, mtState, refreshMtConfigState, retryFailedMt, setActiveMtProvider, startBatchMt, stopBatchMt,
+    IS_NO_MT, getMtTaskView, jumpToActiveBatchDoc, mtState, refreshMtConfigState, retryFailedMt,
+    setActiveMtProvider, startBatchMt, stopBatchMt,
   } from '../../state/mt.svelte.js';
   import { workspace } from '../../state/workspace.svelte.js';
   import Button from '../primitives/Button.svelte';
@@ -27,6 +28,7 @@
   let counts = $derived(view.summary);
   let processed = $derived(counts.done + counts.edited + counts.failed);
   let taskDoc = $derived(documentsStore.getById(mtState.batchDocId));
+  let backgroundMt = $derived(!IS_NO_MT && mtState.batchRunning && mtState.batchDocId !== documentsStore.activeId);
 
   onMount(() => {
     if (loadingConfig) void refreshMtConfigState().finally(() => (loadingConfig = false));
@@ -48,7 +50,7 @@
   }
 
   function jump(i) {
-    if (documentsStore.activate(mtState.batchDocId)) {
+    if (jumpToActiveBatchDoc()) {
       requestJumpToRow(i, { docId: mtState.batchDocId });
     }
   }
@@ -94,7 +96,13 @@
       <div class="progress">
         <progress aria-label="批量机翻处理进度" max={counts.total || 1} value={processed}></progress>
         <p class="status" role="status">
-          {#if mtState.batchDocName}<span class="task-name" title={mtState.batchDocName}>{mtState.batchDocName}</span>{/if}
+          {#if backgroundMt}
+            <Button variant="ghost" size="sm" title={`切回 ${mtState.batchDocName}`} onclick={jumpToActiveBatchDoc}>
+              <span>后台机翻 ·</span><span class="task-name">{mtState.batchDocName}</span>
+            </Button>
+          {:else if mtState.batchDocName}
+            <span class="task-name" title={mtState.batchDocName}>{mtState.batchDocName}</span>
+          {/if}
           {#if view.progressText}
             {view.progressText}
           {:else if mtState.batchRunning}

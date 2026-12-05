@@ -43,7 +43,7 @@ export function buildReplacePlan(paras, q, rep, scope, cs){
   const rows = [];
   for (const d of deltas.deltas){
     const p = paras[d.i];
-    if (!p) continue;
+    if (!p || p.readOnly) continue;
     const before = String(p[field] || '');
     const after = String(d[field] || '');
     if (before === after) continue; // 同值替换：不是真正改变，不进预览也不产生撤销项
@@ -81,6 +81,7 @@ export function planReplaceCommit({ paras, rows, picked, field }){
     if (!sel.has(row.i)) continue;
     const p = paras[row.i];
     if (!p) return { ok: false, reason: 'row-missing', i: row.i };
+    if (p.readOnly) return { ok: false, reason: 'row-changed', i: row.i };
     if (field === 'nameTr' && p.hasNameSlot === false) return { ok: false, reason: 'readonly-name', i: row.i };
     if (typeof row.rowOrig === 'string' && row.rowOrig !== '' && String(p.orig || '') !== row.rowOrig){
       return { ok: false, reason: 'row-changed', i: row.i };
@@ -117,7 +118,7 @@ export function commitReplaceEntries(paras, entries, field){
   const applied = [];
   for (const e of entries){
     const p = paras[e.i];
-    if (!p) continue;
+    if (!p || p.readOnly) continue;
     if (e.field === 'nameTr' && p.hasNameSlot === false) continue;
     p[e.field] = e.value;
     applied.push(e.i);
@@ -140,7 +141,7 @@ export function buildInconsistencyUnifyPlan(paras, groupOrig, targetTrans) {
   const rows = [];
   for (let i = 0; i < (Array.isArray(paras) ? paras.length : 0); i += 1) {
     const p = paras[i];
-    if (!p || p.isName) continue;
+    if (!p || p.isName || p.readOnly) continue;
     const rawOrig = String(p.content || '').trim();
     const origNorm = rawOrig.startsWith('「') && rawOrig.endsWith('」') ? rawOrig.slice(1, -1).trim() : rawOrig;
     if (origNorm !== normOrig) continue;
@@ -189,7 +190,7 @@ export function buildGlossaryMigrationPlan(paras, { src, oldDst, newDst, kind = 
   const rows = [];
   for (let i = 0; i < (Array.isArray(paras) ? paras.length : 0); i += 1) {
     const p = paras[i];
-    if (!p) continue;
+    if (!p || p.readOnly) continue;
     const approved = p.pr?.status === 'approved';
     if (kind === 'name') {
       if (p.hasNameSlot === false || String(p.name || '').trim() !== s) continue;
@@ -211,7 +212,7 @@ export function buildGlossaryMigrationPlan(paras, { src, oldDst, newDst, kind = 
       const srcText = String(p.content || '');
       const before = String(p.translation || '');
       if (!srcText.includes(s) || !before.includes(oldVal)) continue;
-      const replaced = replaceTermsInLine(before, { [oldVal]: newVal });
+      const replaced = replaceTermsInLine(before, { [oldVal]: newVal }, p.tokenProfile);
       const after = replaced.text;
       if (!replaced.count || before === after) continue;
       rows.push({

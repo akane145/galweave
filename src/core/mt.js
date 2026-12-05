@@ -855,6 +855,7 @@ const LLM_DEFAULTS = {
   streaming: false,           // SSE 流式输出(翻译当前行时逐字显示)
   contextTurns: 3,            // 多轮上下文: 附最近 N 句原文/译文历史(0=关),批量/单句连贯
   useGlossary: true,
+  useFullGlossary: false,
   hideThinking: true,
   autoNormalize: true,
   extraHeaders: '',
@@ -871,9 +872,46 @@ export function buildLlmSystemPrompt(custom){
     .replace('{tgtlang}', 'Chinese');
 }
 
-/** 构造语境与角色段：角色人设在前（它是长期约束），上下文档在后（它是本次参考）。
- *  两者都可能为空，任一侧为空时不留多余空行。 */
-export function buildSpeechPrompt({ personaText, contextBlock, addressText } = {}){
+/** 按原文窗口筛词，跨人名与术语共享同一个条数上限。 */
+export function filterGlossaryForTexts(glossary, texts, { maxEntries = 80 } = {}){
+  const result = { names: {}, terms: {} };
+  const sources = Array.isArray(texts) ? texts.filter(text => typeof text === 'string' && text) : [];
+  if (!glossary || !sources.length || maxEntries <= 0) return result;
+
+  const hits = [];
+  for (const group of ['names', 'terms']){
+    for (const [source, target] of Object.entries(glossary[group] || {})){
+      if (source && sources.some(text => text.includes(source))) hits.push({ group, source, target });
+    }
+  }
+  if (hits.length > maxEntries) hits.sort((a, b) => b.source.length - a.source.length);
+  const selected = hits.slice(0, maxEntries);
+  for (const group of ['names', 'terms']){
+    result[group] = Object.fromEntries(selected.filter(hit => hit.group === group).map(hit => [hit.source, hit.target]));
+  }
+  return result;
+}
+
+/** 已确认的相似译文仅用于参考风格，不替换本次待翻译内容。 */
+export function buildTmExamplesBlock(examples){
+  if (!Array.isArray(examples)) return '';
+  const inline = text => String(text ?? '').replace(/\s+/g, ' ').trim();
+  const rows = [];
+  for (const entry of examples){
+    const src = inline(entry?.src);
+    const dst = inline(entry?.dst);
+    if (!src || !dst) continue;
+    const name = inline(entry.name);
+    rows.push(`· 原文：${name ? `[${name}] ` : ''}${src} → 译文：${dst}`);
+    if (rows.length === 2) break;
+  }
+  return rows.length
+    ? '以下是本项目已确认的相似译文参考（仅供保持用词与口吻一致，不要照抄）：\n' + rows.join('\n')
+    : '';
+}
+
+/** 构造 LLM 的角色、邻句和相似译文参考段，自动省略空段。 */
+export function buildSpeechPrompt({ personaText, contextBlock, addressText, tmExamplesBlock } = {}){
   const parts = [];
   const per = String(personaText == null ? '' : personaText).trim();
   if (per){
@@ -883,7 +921,57 @@ export function buildSpeechPrompt({ personaText, contextBlock, addressText } = {
   if (addresses) parts.push('当前说话人的称呼参考（仅在台词确实称呼相应对象时使用，不要额外添加称呼）：\n' + addresses);
   const ctx = String(contextBlock == null ? '' : contextBlock).trim();
   if (ctx) parts.push(ctx);
+  const examples = String(tmExamplesBlock ?? '').trim();
+  if (examples) parts.push(examples);
   return parts.join('\n\n');
+}
+
+// 镜像格式的 #0x 地址和普通脚本的 #NOTTRANS 是行级元数据。
+const ROW_METADATA = /^#(?:0x[\da-f]+$|NOTTRANS\b)/i;
+const SCENE_MARKER = /^(?:\/\/|[#;%]|\*[\p{L}\p{N}_][\p{L}\p{N}_-]*(?:[|\s]|$)|(?:={3,}|-{3,}|\*{3,})$)/u;
+
+function isSceneMarker(text){
+  const line = String(text ?? '').trim();
+  return !ROW_METADATA.test(line) && SCENE_MARKER.test(line);
+}
+
+function hasSceneGap(gap){
+  const text = Array.isArray(gap) ? gap.join('\n') : gap;
+  if (typeof text !== 'string') return false;
+  return /\n[^\S\r\n]*\r?\n[^\S\r\n]*\r?\n/.test(text) || text.split(/\r?\n/).some(isSceneMarker);
+}
+
+function hasSceneBreakBefore(paras, index){
+  const prev = paras[index - 1];
+  const row = paras[index];
+  if (!prev || !row || isSceneMarker(prev.content ?? prev.orig) || isSceneMarker(row.content ?? row.orig)) return true;
+  if (Array.isArray(row.comments) && row.comments.some(comment => {
+    const line = String(comment ?? '').trim();
+    return line && !ROW_METADATA.test(line);
+  })) return true;
+  if (hasSceneGap(row.rawBefore) || hasSceneGap(row.beforeLines)) return true;
+
+  // 自定义格式保留完整原文和布局偏移，可检查原译文记录之间的原始间隔。
+  const offline = paras[0]?.offlineDocument;
+  const prevRecord = offline?.records?.[index - 1];
+  const nextSource = offline?.records?.[index]?.source;
+  if (!prevRecord || !nextSource || typeof offline.text !== 'string') return false;
+  const previousEnd = prevRecord.target?.start < nextSource.start && prevRecord.target.end > prevRecord.source?.end
+    ? prevRecord.target.end
+    : prevRecord.source?.end;
+  return Number.isInteger(previousEnd) && previousEnd < nextSource.start
+    && hasSceneGap(offline.text.slice(previousEnd, nextSource.start));
+}
+
+/** 返回包含目标行的连续窗口，在场景分隔处停止。 */
+export function sliceSceneWindow(paras, rowIndex, around){
+  if (!Array.isArray(paras) || !Number.isInteger(rowIndex) || !paras[rowIndex]) return [];
+  const radius = Math.max(0, Math.floor(Number(around) || 0));
+  let start = rowIndex;
+  let end = rowIndex;
+  while (start > Math.max(0, rowIndex - radius) && !hasSceneBreakBefore(paras, start)) start--;
+  while (end < Math.min(paras.length - 1, rowIndex + radius) && !hasSceneBreakBefore(paras, end + 1)) end++;
+  return paras.slice(start, end + 1);
 }
 
 /** 用户消息正文: 角色/语境段 + 术语表段 + 原文 */
@@ -1223,6 +1311,7 @@ function normalizeProviderConfig(id, cfg){
     c.contextTurns = Number.isFinite(Number(c.contextTurns)) ? Math.max(0, Math.min(20, Number(c.contextTurns))) : 0;
     c.streaming = !!c.streaming;
     c.useGlossary = c.useGlossary !== false;
+    c.useFullGlossary = c.useFullGlossary === true;
   } else {
     c.host = String(c.host || '').trim() || d.host;
     c.model = String(c.model || '').trim();
@@ -1509,9 +1598,9 @@ const hasQuote = (text, [open, close]) => text.length >= open.length + close.len
 const sameTokenValues = (left, right) => left.length === right.length && left.every((t, i) => t.value === right[i].value);
 
 /** 剥离字符串首尾连续的非换行、非注音受保护控制符（保留普通空白与全角缩进） */
-function splitEdgeControls(text){
+function splitEdgeControls(text, profile){
   const source = String(text ?? '');
-  const tokens = tokenizeInline(source);
+  const tokens = tokenizeInline(source, profile);
   let first = 0;
   let last = tokens.length;
   while (first < last && isEdgeControl(tokens[first])) first++;
@@ -1526,12 +1615,12 @@ function splitEdgeControls(text){
 }
 
 /** 拆解首尾边缘控制符与外层引号；按序拼接恒等于原串 */
-function parseEnvelope(rawText, { quotePair = null } = {}){
-  const edge = splitEdgeControls(rawText);
+function parseEnvelope(rawText, { quotePair = null, tokenProfile } = {}){
+  const edge = splitEdgeControls(rawText, tokenProfile);
   const matched = quotePair && hasQuote(edge.core, quotePair);
   const [quoteOpen, quoteClose] = matched ? quotePair : ['', ''];
   const inner = matched
-    ? splitEdgeControls(edge.core.slice(quoteOpen.length, edge.core.length - quoteClose.length))
+    ? splitEdgeControls(edge.core.slice(quoteOpen.length, edge.core.length - quoteClose.length), tokenProfile)
     : { leading: '', core: edge.core, trailing: '' };
   return {
     outerLeading: edge.leading,
@@ -1568,7 +1657,7 @@ export function stripControlChars(text){
  * - 控制命令（非换行）缺失、擅自新增裸命令、重复、乱序或残损/未知占位符，一律抛出 `MT_CONTROL_TOKEN_ERROR` 阻止自动写入。
  * 返回 `{ text, repaired, warnings }`。
  */
-export function recoverProtectedTokens(translatedText, mask, originalBody){
+export function recoverProtectedTokens(translatedText, mask, originalBody, profile){
   const rawTranslated = String(translatedText == null ? '' : translatedText);
   const sourceBody = originalBody === undefined ? String((mask && mask.source) || '') : String(originalBody ?? '');
   const restored = restoreProtectedTokens(rawTranslated, mask);
@@ -1580,8 +1669,8 @@ export function recoverProtectedTokens(translatedText, mask, originalBody){
     err.warnings = warnings;
     throw err;
   }
-  const expectedControls = tokenizeInline(sourceBody).filter(isNonBreakControl);
-  const actualControls = tokenizeInline(restored.text).filter(isNonBreakControl);
+  const expectedControls = tokenizeInline(sourceBody, profile).filter(isNonBreakControl);
+  const actualControls = tokenizeInline(restored.text, profile).filter(isNonBreakControl);
   if (!sameTokenValues(expectedControls, actualControls)){
     const err = new Error('机翻结果擅自新增、遗漏或重排了控制命令，已阻止写入');
     err.code = 'MT_CONTROL_TOKEN_ERROR';
@@ -1596,16 +1685,16 @@ export function recoverProtectedTokens(translatedText, mask, originalBody){
 /** 翻译正文并保护 Galgame 行内控制标签；先剥离边缘纯控制符，句中非换行控制符严格校对并阻断非法写入。 */
 export async function translateTextProtected(providerId, text, glossary, context, opts){
   const rawText = String(text ?? '');
-  const env = parseEnvelope(rawText);
+  const env = parseEnvelope(rawText, opts);
   if (!env.structureBody.trim()){
     return rawText;
   }
-  const mask = maskProtectedTokens(env.structureBody);
+  const mask = maskProtectedTokens(env.structureBody, opts?.tokenProfile);
   // 双向清洗：控制字符（含换行）不进模型，也不进译文。
   // 此时引擎标签已被遮蔽成占位符（占位符本身不含控制字符），清洗不伤保护体系；
   // 批量协议的换行在逐行清洗**之后**才拼装，所以也不会被误删。
   const translated = await translateText(providerId, stripControlChars(mask.text), glossary, null, context, opts);
-  const recovered = recoverProtectedTokens(stripControlChars(String(translated)), mask, env.structureBody);
+  const recovered = recoverProtectedTokens(stripControlChars(String(translated)), mask, env.structureBody, opts?.tokenProfile);
   if (recovered.repaired && typeof opts?.onTokenWarning === 'function'){
     opts.onTokenWarning(recovered.warnings);
   }
@@ -1694,8 +1783,8 @@ export async function translateLinesBatched(providerId, texts, glossary, context
   const lines = Array.isArray(texts) ? texts : [];
   if (!lines.length) return [];
   if (opts && opts.signal && opts.signal.aborted) throw new MtAbortError();
-  const envs = lines.map(t => parseEnvelope(String(t == null ? '' : t)));
-  const masks = envs.map(env => maskProtectedTokens(env.structureBody));
+  const envs = lines.map(t => parseEnvelope(String(t == null ? '' : t), opts));
+  const masks = envs.map(env => maskProtectedTokens(env.structureBody, opts?.tokenProfile));
   // 逐行清洗后再拼装：行内混入换行/控制符会直接破坏「序号. 译文」的对齐，
   // 是批次整批作废的常见原因，所以在拼包之前就掐掉。
   const payload = buildBatchUserText(masks.map(m => stripControlChars(m.text)));
@@ -1712,7 +1801,7 @@ export async function translateLinesBatched(providerId, texts, glossary, context
     const cleanedLine = stripControlChars(parsed[i]);
     if (!cleanedLine.trim()) return null;
     // 输出侧同样逐行清洗（清洗整个 raw 会把序号行的分隔换行也删掉，破坏解析）
-    const recovered = recoverProtectedTokens(cleanedLine, masks[i], envs[i].structureBody);
+    const recovered = recoverProtectedTokens(cleanedLine, masks[i], envs[i].structureBody, opts?.tokenProfile);
     if (recovered.repaired) warnings.push(...recovered.warnings);
     out.push(envs[i].outerLeading + recovered.text + envs[i].outerTrailing);
   }

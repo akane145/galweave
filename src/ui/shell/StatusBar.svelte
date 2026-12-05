@@ -3,10 +3,13 @@
   import { documentsStore } from '../../state/documents.svelte.js';
   import { settingsStore } from '../../state/settings.svelte.js';
   import { editorState } from '../../state/editor.svelte.js';
+  import { IS_NO_MT, mtState, getMtTaskView, jumpToActiveBatchDoc } from '../../state/mt.svelte.js';
   import { workspace, toggleWorkbench, toggleZenMode } from '../../state/workspace.svelte.js';
-  import { appCommands, currentCommandContext } from '../../state/app-commands.js';
+  import { appCommands, currentCommandContext, shortcutHint, shortcutLabel } from '../../state/app-commands.js';
+  import { navigationShortcuts, SUGGEST_SHORTCUT } from '../../core/keymap.js';
   import { openEncodingDialog } from '../../state/dialogs.svelte.js';
   import { effectiveSourceEncoding, normalizeEncoding } from '../../core/encoding.js';
+  import { WORKSPACE_MODES } from '../../core/workspace-modes.js';
 
   const doc = $derived.by(() => {
     void documentsStore.listVersion;
@@ -56,10 +59,18 @@
   const encodingLabel = $derived(
     encMismatch ? `${srcEnc.toUpperCase()} → ${writeEnc.toUpperCase()}` : srcEnc.toUpperCase(),
   );
+  const backgroundMtView = $derived(!IS_NO_MT && mtState.batchRunning && mtState.batchDocId !== documentsStore.activeId
+    ? getMtTaskView() : null);
+  const hints = [
+    ['nav.nextUntranslated', '下一未译'],
+    ['file.save', '保存'],
+    ['app.commandPalette', '命令'],
+  ];
 </script>
 
 <footer class="statusbar" aria-label="状态栏">
   <div class="left">
+    <span class="mode-indicator" title="当前工作模式">{WORKSPACE_MODES[workspace.mode].label}模式</span>
     <span class="status-dot" class:dirty={docDirty} aria-hidden="true"></span>
     {#if doc}
       <span class="tabular">
@@ -68,14 +79,23 @@
     {:else}
       <span>准备就绪</span>
     {/if}
+    {#if !IS_NO_MT && backgroundMtView}
+      <button type="button" class="pill active tabular" title={`切回 ${mtState.batchDocName} 并查看机翻任务`}
+        onclick={jumpToActiveBatchDoc}>
+        <span>后台机翻 ·</span>
+        <span class="mt-doc-name">{mtState.batchDocName}</span>
+        <span>{backgroundMtView.progressText || '准备中'}</span>
+      </button>
+    {/if}
   </div>
 
   <div class="center hide-sm" aria-label="快捷键提示">
-    <span class="hint"><kbd>Tab</kbd> {editorState.suggestOpen ? '采纳' : '下一行'}</span>
-    <span class="hint"><kbd>Enter</kbd> 下一行</span>
-    <span class="hint"><kbd>F2</kbd> 下一未译</span>
-    <span class="hint"><kbd>Ctrl+S</kbd> 保存</span>
-    <span class="hint"><kbd>Ctrl+K</kbd> 命令</span>
+    <span class="hint"><kbd>{SUGGEST_SHORTCUT}</kbd> {editorState.suggestOpen ? '采纳' : '下一行'}</span>
+    <span class="hint"><kbd>{navigationShortcuts(settingsStore.current.keymap.navScheme).next}</kbd> 下一行</span>
+    {#each hints as [id, label] (id)}
+      {@const shortcut = shortcutLabel(id)}
+      {#if shortcut}<span class="hint"><kbd>{shortcut}</kbd> {label}</span>{/if}
+    {/each}
   </div>
 
   <div class="right">
@@ -107,7 +127,7 @@
       type="button"
       class="pill"
       class:active={workspace.workbenchOpen}
-      title="展开或收起底部工作区 (Ctrl+J)"
+      title={shortcutHint('view.workbench', '展开或收起底部工作区')}
       onclick={() => toggleWorkbench()}
     >
       <Icon name="panel-bottom" size={13} />
@@ -136,7 +156,7 @@
     <button
       type="button"
       class="pill"
-      title="进入禅意专注模式 (Ctrl+Shift+Z)"
+      title={shortcutHint('view.zen', '进入禅意专注模式')}
       onclick={toggleZenMode}
     >
       <Icon name="maximize" size={13} />
@@ -221,9 +241,24 @@
     color: var(--accent);
   }
 
+  .mode-indicator {
+    padding: 2px 7px;
+    border-radius: var(--r-xs);
+    background: var(--accent-soft);
+    color: var(--accent);
+    white-space: nowrap;
+  }
+
   .pill.warn {
     background: var(--st-pending-bg);
     color: var(--st-pending);
+  }
+
+  .mt-doc-name {
+    max-width: 18ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   @media (max-width: 1040px) {

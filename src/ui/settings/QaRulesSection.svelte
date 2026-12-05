@@ -6,6 +6,8 @@
     normalizeText,
     validateCustomRules,
   } from '../../core/textnorm.js';
+  import { addProjectKanaWhitelist, loadProjectKanaWhitelist, proofState, removeProjectKanaWhitelist } from '../../state/proof.svelte.js';
+  import { documentsStore } from '../../state/documents.svelte.js';
   import { settingsStore } from '../../state/settings.svelte.js';
   import { IS_NO_MT } from '../../state/app-commands.js';
   import Button from '../primitives/Button.svelte';
@@ -21,10 +23,16 @@
     { key: 'widthLimit', label: '每行全角字位上限', max: 200 },
     ...(IS_NO_MT ? [] : [{ key: 'mtAround', label: 'LLM 上下文邻近句数', max: 8 }]),
   ];
+  let kanaWord = $state('');
   let from = $state('');
   let to = $state('');
   let ruleError = $state('');
   let sample = $state('等一下...这就走--好吧~');
+  $effect(() => {
+    void documentsStore.activeId;
+    void loadProjectKanaWhitelist();
+  });
+
   const prefs = $derived(settingsStore.current);
   const rules = $derived(prefs.customNormRules);
   const preview = $derived.by(() => {
@@ -60,6 +68,12 @@
   function editRuleText(event, index, key) {
     const input = event.currentTarget;
     if (!editRule(index, key, input.value)) input.value = rules[index][key];
+  }
+
+  async function addKanaWord(event) {
+    event.preventDefault();
+    const word = kanaWord;
+    if (await addProjectKanaWhitelist(word) && kanaWord === word) kanaWord = '';
   }
 
   function addRule(event) {
@@ -99,7 +113,30 @@
   </div>
 
   <div class="group">
+    <h4>项目平假名白名单</h4>
+    {#if proofState.kanaWhitelist.length}
+      <ul class="kana-list">
+        {#each proofState.kanaWhitelist as word (word)}
+          <li><span lang="ja">{word}</span>
+            <Button size="sm" variant="ghost" iconOnly ariaLabel={'删除白名单词 ' + word}
+              onclick={() => removeProjectKanaWhitelist(word)}><Icon name="x" size={13} /></Button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+    <form class="kana-form" onsubmit={addKanaWord}>
+      <input bind:value={kanaWord} aria-label="平假名白名单词" placeholder="例如 っ、ぁ" lang="ja" />
+      <Button size="sm" type="submit" disabled={!kanaWord.trim()}>添加</Button>
+    </form>
+  </div>
+
+  <div class="group">
     <h4>内建标点规则</h4>
+    <label class="check">
+      <input type="checkbox" checked={prefs.autoBrackets}
+        onchange={(event) => settingsStore.updateDraft({ autoBrackets: event.currentTarget.checked })} />
+      自动补全对话外括号与输入时的成对括号
+    </label>
     <ul class="builtins">
       {#each NORM_RULES as { id, label } (id)}
         <li>{label}</li>
@@ -159,6 +196,18 @@
 </div>
 
 <style>
+  .kana-list { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin: 0; padding: 0; list-style: none; }
+  .kana-list li {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    padding-inline-start: var(--sp-2);
+    border: 1px solid var(--border-soft);
+    border-radius: var(--r-sm);
+    overflow-wrap: anywhere;
+  }
+  .kana-form { display: flex; align-items: center; gap: var(--sp-2); }
+  .kana-form input { min-width: 0; }
   .section, .group { display: grid; gap: var(--sp-3); }
   .group + .group { border-top: 1px solid var(--border-soft); padding-top: var(--sp-4); }
   h4, p { margin: 0; }

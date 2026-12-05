@@ -63,7 +63,8 @@ export async function loadGlossaryForDoc(doc) {
   const targetDocId = doc?.id || '';
   glossaryState.loading = true;
   try {
-    const ns = platform.namespaceFor(doc);
+    const ns = await platform.resolveProjectNamespace(doc);
+    if (seq !== glossaryLoadSeq) return;
     const targetNs = {
       projectDir: ns.mode === 'record' ? null : (ns.projectDir || null),
       portableKey: ns.mode === 'record' ? ns.portableKey : '',
@@ -372,7 +373,7 @@ export function replaceGlossaryTermsInActiveRow(rowIndexOverride = null) {
   if (glossaryState.loading || !row || (row.isName && isReadonlyNameRow(row))) return unchanged;
 
   const glossary = { ...glossaryState.data.names, ...glossaryState.data.terms };
-  const replaced = replaceTermsInLine(row.isName ? row.nameTr : transValue(row), glossary);
+  const replaced = replaceTermsInLine(row.isName ? row.nameTr : transValue(row), glossary, doc.tokenProfile);
   const { text, count, applied } = replaced;
   if (!count) return unchanged;
 

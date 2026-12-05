@@ -4,25 +4,37 @@
 // IO 编排统一经 platform adapter 与 dialogs.svelte.js 完成，严禁使用原生 alert/confirm。
 
 import { mergeSavedState, mergeSavedStateWithReport, getParseConf, transValue, computeDone } from '../core/parsers.js';
-import { buildExportText, suggestExportName, exportFormatLabel } from '../core/exporter.js';
-import { buildBatchExportPlan, buildCombinedExportText } from '../core/batch-export.js';
-import { parseScriptText, serializeDocument } from './document-codec.js';
+import { buildExportText, suggestExportName, exportFormatLabel, normalizeExportFormat } from '../core/exporter.js';
+import { buildBatchExportPlan, buildCombinedExportText, safeBatchFileName } from '../core/batch-export.js';
+import { isPathInsideDir, relativeProjectPath } from '../core/project-root.js';
+import { findResumeRowForDoc, restoreSessionSnapshot } from '../core/session-resume.js';
+import { applyFormatRanking, canExportOriginalCopy, codecFields, parseScriptText, serializeDocument, unsupportedNamedScript } from './document-codec.js';
+import { renpyTargetValue } from '../core/renpy-script.js';
 export { parseScriptText, serializeDocument };
 import { compareStat, conflictMessage, conflictChoices, CONFLICT_ACTIONS, describeWriteResult } from '../core/fileguard.js';
 import { suggestWriteEncoding, effectiveSourceEncoding, normalizeEncoding } from '../core/encoding.js';
-import { createRecordPack, readRecordPack, diffRecordPackAgainstParas } from '../core/record-pack.js';
+import { createRecordPack, readRecordPack, extractRecordPackGlossaryDelta } from '../core/record-pack.js';
+import { buildRecordPackReviewPlan, recordPackGlossaryItems, resolveRecordPackRowCommit } from '../core/diff-review.js';
+import { applyProofData } from '../state/proof-logic.js';
 import { isRecordPackJson, detectJsonScript } from '../core/json-script.js';
+import { rankFormats } from '../core/workers-client.js';
+import { summarizeFormatMatch } from '../core/format-presets.js';
 import { parseFormatAny } from '../core/offline-formats.js';
 import { readGlossaryByNamespace, writeGlossaryByNamespace } from '../core/glossary.js';
-import { loadTm, saveTm } from '../core/tm.js';
+import { saveTm } from '../core/tm.js';
 import { loadBaseline, saveBaseline } from '../core/mtbaseline.js';
 import { listSnapshots, readSnapshot, writeSnapshot } from '../core/history.js';
 import { normalizePath, platform } from '../platform/adapter.js';
 import { documentsStore } from '../state/documents.svelte.js';
-import { rememberRecentFile } from '../state/project.svelte.js';
+import { getActiveProjectRoot, loadProjectOfflineRules, projectState, rememberRecentFile, restoreProjectFolder } from '../state/project.svelte.js';
+import { editorState, requestJumpToRow } from '../state/editor.svelte.js';
+import { getLastSession, getStartupSession } from '../state/session-resume.svelte.js';
+import { statsState } from '../state/stats.svelte.js';
 import { confirmDialog, choiceDialog } from '../state/dialogs.svelte.js';
-import { harvestTmFromDoc } from '../state/tm.svelte.js';
+import { getTmDataForDoc, harvestTmFromDoc } from '../state/tm.svelte.js';
+import { findOpenProjectDocument } from './project-indexer.js';
 import { toast } from '../state/toast.svelte.js';
+import { workspace } from '../state/workspace.svelte.js';
 
 const autosaveTimers = new Map();
 const progressQueues = new Map(); // storageKey -> Promise
@@ -145,6 +157,42 @@ function countMergedChanges(beforeParas, afterParas) {
   return restored;
 }
 
+async function parseWithFormatGuidance(text, rules, fileName) {
+  const parsed = parseScriptText(text, rules, { fileName, deferRanking: true });
+  if (parsed.offlineRule || parsed.ambiguousCandidates?.length || parsed.codecMeta || unsupportedNamedScript(fileName, parsed) ||
+      !text.trim() || (!parsed.needsFormatGuidance && parsed.paras.some(row => row.mirror))) return parsed;
+  try {
+    return applyFormatRanking(text, parsed, await rankFormats(text, rules));
+  } catch {
+    return parseScriptText(text, rules, { fileName });
+  }
+}
+
+function showFormatGuidance(doc, parsed) {
+  if (documentsStore.activeId !== doc.id) return;
+  const issues = parsed.codecMeta?.issues;
+  if (issues?.length) {
+    const blocks = issues.slice(0, 3).map(({ id, line }) => `${id}（第 ${line} 行）`).join('、');
+    toast.warning(`Ren’Py 有 ${issues.length} 个只读块：${blocks}。可导出译文副本。`);
+  }
+  if (parsed.appliedPreset) toast.info(`已按预设「${parsed.appliedPreset}」识别，可在格式向导中查看。`);
+  if (doc.formatGuidance) {
+    workspace.workbenchTab = 'raw';
+    workspace.workbenchOpen = true;
+  }
+}
+
+function parseAmbiguousFormatReadOnly(rawText, candidates) {
+  const parsed = parseScriptText(rawText, [], { forceStandard: true });
+  parsed.formatGuidance = {
+    partialScan: false,
+    candidates: candidates.map((candidate, index) => ({
+      id: `choice:${index}`, name: candidate.rule.name, rule: candidate.rule, ...summarizeFormatMatch(candidate),
+    })),
+  };
+  return { parsed, writebackDisabled: true };
+}
+
 async function resolveAmbiguousOfflineFormat(name, rawText, candidates) {
   const choices = candidates.map((doc, idx) => {
     const rName = doc.rule?.name || `格式档案 #${idx + 1}`;
@@ -175,10 +223,7 @@ async function resolveAmbiguousOfflineFormat(name, rawText, candidates) {
   });
 
   if (!pick || pick === 'cancel') return { cancelled: true };
-  if (pick === 'standard') {
-    const std = parseScriptText(rawText, [], { forceStandard: true });
-    return { parsed: std, writebackDisabled: true };
-  }
+  if (pick === 'standard') return parseAmbiguousFormatReadOnly(rawText, candidates);
   const idx = Number(String(pick).slice(5));
   const chosen = candidates[idx];
   if (!chosen?.rule) return { cancelled: true };
@@ -224,30 +269,36 @@ export async function openScriptFromText({
   browserHandle = null,
   fileStat = null,
   navToken = 0,
+  background = false,
+  resume = null,
 }) {
-  const myNav = navToken || ++navSeq;
+  const myNav = background ? navSeq : navToken || ++navSeq;
+  const jumpSeq = editorState.jumpSeq;
+  let savedRow = resume?.row ?? -1;
+  if (!background && !path && !platform.isDesktop()) {
+    savedRow = findResumeRowForDoc(getLastSession(), { name });
+    if (savedRow < 0) savedRow = findResumeRowForDoc(getStartupSession(), { name });
+  }
 
-  let offlineRules = [];
-  try {
-    const fw = await import('../state/format-wizard.svelte.js');
-    if (!fw.formatWizardState.loaded) await fw.loadOfflineFormatRules();
-    offlineRules = fw.formatWizardState.rules || [];
-  } catch (e) { /* 忽略格式规则加载失败 */ }
-
-  let parsed = parseScriptText(rawText, offlineRules);
+  const offlineRules = await loadProjectOfflineRules();
+  let parsed = await parseWithFormatGuidance(rawText, offlineRules, name);
   let writebackDisabled = !!parsed.writebackDisabled;
+  if (background && (writebackDisabled || parsed.ambiguousCandidates?.length
+    || unsupportedNamedScript(name, parsed))) return null;
   if (Array.isArray(parsed.ambiguousCandidates) && parsed.ambiguousCandidates.length > 1) {
-    const resolved = await resolveAmbiguousOfflineFormat(name, rawText, parsed.ambiguousCandidates);
+    const resolved = resume
+      ? parseAmbiguousFormatReadOnly(rawText, parsed.ambiguousCandidates)
+      : await resolveAmbiguousOfflineFormat(name, rawText, parsed.ambiguousCandidates);
     if (resolved.cancelled) return null;
     parsed = resolved.parsed;
     writebackDisabled = !!resolved.writebackDisabled;
   }
-  if (/\.json$/i.test(String(name || '')) && !parsed.jsonMeta && !parsed.offlineRule) {
+  if (unsupportedNamedScript(name, parsed)) {
     writebackDisabled = true;
-    toast.warning(`「${name}」未匹配受支持的 JSON 台本结构，已锁定原地写回以防损坏原文件。`);
+    if (!resume) toast.warning(`「${name}」未匹配受支持的台本结构，已锁定原地写回以防损坏原文件。`);
   }
 
-  if (!parsed.paras.length) {
+  if (!resume && !parsed.paras.length && !unsupportedNamedScript(name, parsed) && !parsed.codecMeta) {
     toast.warning(`未能从「${name}」解析出可翻译段落，可在设置中心「格式向导」中用 3 步样本标注教会工作台识别。`);
   }
 
@@ -267,9 +318,17 @@ export async function openScriptFromText({
     }
   } catch (e) { /* 读取历史进度失败不影响打开 */ }
 
+  const proof = background ? await platform.readProofReadOnly(path || sessionKey) : null;
+  const proofChanges = proof ? applyProofData(mergedParas, proof) : null;
   const srcEnc = normalizeEncoding(encoding || 'utf-8');
   const writeEnc = effectiveSourceEncoding(srcEnc, bom);
   const prevActiveId = documentsStore.activeId;
+  if (resume && !resume.shouldContinue()) return null;
+  const jumpOnBrowserOpen = !resume && myNav === navSeq && jumpSeq === editorState.jumpSeq
+    && !statsState.recoveryVisible && savedRow >= 0 && mergedParas.length > 0;
+  const activeRowIndex = resume || jumpOnBrowserOpen
+    ? Math.max(0, Math.min(savedRow, mergedParas.length - 1))
+    : 0;
 
   const { session, reused } = documentsStore.open({
     key: sessionKey,
@@ -287,25 +346,34 @@ export async function openScriptFromText({
     parseConf: getParseConf(),
     offlineRule: parsed.offlineRule,
     offlineDocument: parsed.offlineDocument || mergedParas[0]?.offlineDocument || null,
-    jsonMeta: parsed.jsonMeta || null,
+    ...codecFields(parsed),
     writebackDisabled,
+    formatGuidance: parsed.formatGuidance,
     browserHandle,
+    fileBacked: true,
     fileStat,
+    activeRowIndex,
     dirty: restored > 0,
   });
 
   // 若在异步读取期间已有更新的打开/切换请求完成，不抢回焦点
-  if (myNav < navSeq && prevActiveId && prevActiveId !== session.id && documentsStore.getById(prevActiveId)) {
+  if ((background || myNav < navSeq) && prevActiveId && prevActiveId !== session.id && documentsStore.getById(prevActiveId)) {
     documentsStore.activate(prevActiveId);
   }
 
+  if (background) {
+    if (!reused && proofChanges) backgroundProofChanges.set(session, proofChanges);
+    return session;
+  }
   rememberRecentFile({ name: session.name, path: session.path });
+  if (resume) return session;
+  if (!reused && jumpOnBrowserOpen) requestJumpToRow(activeRowIndex, { docId: session.id, focus: false });
 
   if (lossy) {
     toast.warning(`已打开 ${session.name}，但自动解码存在替换字符，建议重新解码。`);
   } else if (reused) {
     toast.info(`已切换到已打开的 ${session.name}`);
-  } else if (parsed.jsonMeta?.mode === 'monolingual') {
+  } else if (parsed.codecMeta?.mode === 'monolingual') {
     toast.info(`已打开单语 JSON 台本 ${session.name}（${session.paras.length} 行，已禁用原地覆写，请用「导出」生成译文副本）`);
   } else if (restoreConflicts > 0) {
     toast.warning(`已打开 ${session.name}（恢复 ${restored} 行，另有 ${restoreConflicts} 行因外部修改与本地缓存冲突已暂留原文件版本）`);
@@ -314,14 +382,15 @@ export async function openScriptFromText({
   } else {
     toast.success(`已打开 ${session.name}（${session.paras.length} 行）`);
   }
+  showFormatGuidance(session, reused ? {} : parsed);
   return session;
 }
 
 /** 使用当前最新离线格式规则重新解析活动文档（迁移源句匹配的本地译文/批注，并重置旧下标撤销栈与在途机翻） */
-export async function reparseActiveDocumentWithRules(doc = documentsStore.active) {
+export async function reparseActiveDocumentWithRules(doc = documentsStore.active, { selectedRule } = {}) {
   if (!doc || typeof doc.rawText !== 'string') return false;
-  if (doc.recordKey || doc.jsonMeta) {
-    toast.info('记录包与 JSON 台本不使用文本离线格式规则重解析');
+  if (doc.recordKey || doc.codecMeta || unsupportedNamedScript(doc.name, doc)) {
+    toast.info('记录包与内置台本格式不使用文本离线格式规则重解析');
     return false;
   }
   try {
@@ -329,16 +398,16 @@ export async function reparseActiveDocumentWithRules(doc = documentsStore.active
     await mtMod.abortAndFlushMtForDoc(doc.id);
   } catch (e) { /* 忽略机翻清理异常 */ }
 
-  let offlineRules = [];
-  try {
-    const fw = await import('../state/format-wizard.svelte.js');
-    if (!fw.formatWizardState.loaded) await fw.loadOfflineFormatRules();
-    offlineRules = fw.formatWizardState.rules || [];
-  } catch (e) { /* 忽略规则加载异常 */ }
-
   const revBefore = doc.editRevision || 0;
   const structBefore = doc.structureRevision || 0;
-  let parsed = parseScriptText(doc.rawText, offlineRules);
+  const parsedText = doc.rawText;
+  let parsed = selectedRule
+    ? parseScriptText(parsedText, [], { selectedOfflineRule: selectedRule })
+    : await parseWithFormatGuidance(parsedText, await loadProjectOfflineRules(), doc.name);
+  if (parsed.selectedRuleRejected) {
+    toast.warning('规则未通过全文校验，已保留当前预览。请在格式向导中检查规则。');
+    return false;
+  }
   let writebackDisabled = !!parsed.writebackDisabled;
   if (Array.isArray(parsed.ambiguousCandidates) && parsed.ambiguousCandidates.length > 1) {
     const resolved = await resolveAmbiguousOfflineFormat(doc.name, doc.rawText, parsed.ambiguousCandidates);
@@ -346,7 +415,7 @@ export async function reparseActiveDocumentWithRules(doc = documentsStore.active
     parsed = resolved.parsed;
     writebackDisabled = !!resolved.writebackDisabled;
   }
-  if (/\.json$/i.test(String(doc.name || '')) && !parsed.jsonMeta && !parsed.offlineRule) {
+  if (unsupportedNamedScript(doc.name, parsed)) {
     writebackDisabled = true;
   }
 
@@ -379,7 +448,12 @@ export async function reparseActiveDocumentWithRules(doc = documentsStore.active
     const hasBaseName = typeof oldP.baseNameTr === 'string';
     const oldBaseName = hasBaseName ? oldP.baseNameTr : String(oldP.name || '');
     const hasNameEdit = oldP.hasNameSlot !== false && String(oldP.nameTr || '') !== oldBaseName;
-    const hasPr = !!(oldP.pr && (oldP.pr.status !== 'pending' || oldP.pr.annotations?.length));
+    const hasPr = !!(oldP.pr && (
+      oldP.pr.status !== 'pending'
+      || oldP.pr.annotations?.length
+      || oldP.pr.ignoredQa?.length
+      || oldP.pr.pinned
+    ));
 
     const item = { oldP, spkOcc, occ, hasBaseTrans, oldBaseTrans, oldTransRaw, hasTransEdit, hasBaseName, oldBaseName, hasNameEdit, hasPr, matched: false };
     oldRows.push(item);
@@ -483,6 +557,8 @@ export async function reparseActiveDocumentWithRules(doc = documentsStore.active
       nextP.pr = {
         status: oldP.pr.status || 'pending',
         annotations: Array.isArray(oldP.pr.annotations) ? oldP.pr.annotations.map((a) => ({ ...a })) : [],
+        ...(Array.isArray(oldP.pr.ignoredQa) && oldP.pr.ignoredQa.length ? { ignoredQa: [...oldP.pr.ignoredQa] } : {}),
+        ...(oldP.pr.pinned ? { pinned: true } : {}),
       };
     }
     nextP.done = computeDone(nextP);
@@ -493,8 +569,9 @@ export async function reparseActiveDocumentWithRules(doc = documentsStore.active
   doc.trailingBlank = parsed.trailingBlank;
   doc.offlineRule = parsed.offlineRule || null;
   doc.offlineDocument = parsed.offlineDocument || parsed.paras[0]?.offlineDocument || null;
-  doc.jsonMeta = parsed.jsonMeta || null;
+  Object.assign(doc, { codecMeta: parsed.codecMeta || null, tokenProfile: parsed.tokenProfile || 'default' });
   doc.writebackDisabled = writebackDisabled || !!parsed.writebackDisabled;
+  doc.formatGuidance = parsed.formatGuidance || null;
   doc.structureRevision = (doc.structureRevision || 0) + 1;
   doc.undoStack = [];
   doc.redoStack = [];
@@ -504,6 +581,7 @@ export async function reparseActiveDocumentWithRules(doc = documentsStore.active
   documentsStore.bumpRevision(doc.id);
   documentsStore.notifyStructure();
   scheduleDocAutosave(doc);
+  showFormatGuidance(doc, parsed);
   toast.success(`已按最新规则重解析「${doc.name}」（共 ${doc.paras.length} 行${migrated > 0 ? `，迁移 ${migrated} 处改动` : ''}）`);
   return true;
 }
@@ -547,15 +625,15 @@ export async function recoverSavedProgressForDoc(doc = documentsStore.active) {
 }
 
 /** 按路径打开桌面脚本（用于文件树、最近文件、Tauri 拖放与恢复横幅） */
-export async function openScriptPath(filePath, forcedEncoding = null) {
+export async function openScriptPath(filePath, forcedEncoding = null, resume = null) {
   if (!filePath) return null;
-  const myNav = ++navSeq;
+  const myNav = resume?.navToken ?? ++navSeq;
   try {
     const res = await platform.readFile({ path: filePath, encoding: forcedEncoding || undefined });
     const stat = res.stat || (await platform.fileStat(filePath));
     const name = filePath.split(/[\\/]/).pop() || filePath;
     if (!forcedEncoding && /\.json$/i.test(name) && isRecordPackJson(res.content)) {
-      return await importRecordPackText(res.content, name);
+      return resume ? null : await importRecordPackText(res.content, name);
     }
     return await openScriptFromText({
       name,
@@ -566,18 +644,39 @@ export async function openScriptPath(filePath, forcedEncoding = null) {
       lossy: !!res.lossy,
       fileStat: stat,
       navToken: myNav,
+      resume,
     });
   } catch (e) {
-    toast.error(e?.message || `读取失败：${filePath}`);
+    if (!resume) toast.error(e?.message || `读取失败：${filePath}`);
     return null;
   }
+}
+
+export function resumeDesktopSession(snapshot, canResume) {
+  const navToken = ++navSeq;
+  const shouldContinue = () => navToken === navSeq && canResume();
+  let expectedActiveId = documentsStore.activeId;
+  const canApply = () => shouldContinue() && documentsStore.activeId === expectedActiveId;
+  return restoreSessionSnapshot(snapshot, {
+    shouldContinue: canApply,
+    openProject: (path) => restoreProjectFolder(path, canApply),
+    openDocument: async ({ path, activeRowIndex }) => {
+      const session = await openScriptPath(path, null, { navToken, row: activeRowIndex, shouldContinue: canApply });
+      if (session) expectedActiveId = session.id;
+      return session;
+    },
+    activateDocument: (doc, row) => {
+      documentsStore.activate(doc.id);
+      if (row >= 0) requestJumpToRow(row, { docId: doc.id, focus: false });
+    },
+  });
 }
 
 /** 打开文件选择器并导入脚本（支持桌面 Tauri 与浏览器单文件） */
 export async function pickAndOpenScript() {
   if (platform.isDesktop()) {
     const picked = await platform.openFileDialog([
-      { name: '脚本文件', extensions: ['txt', 'ks', 'json'] },
+      { name: '脚本文件', extensions: ['txt', 'ks', 'json', 'rpy'] },
     ]);
     if (!picked) return null;
     if (String(picked.path).toLowerCase().endsWith('.json')) {
@@ -625,7 +724,7 @@ export async function pickAndOpenScript() {
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.txt,.ks,.ks.txt,.json,text/plain,application/json';
+    input.accept = '.txt,.ks,.ks.txt,.json,.rpy,text/plain,application/json';
     input.onchange = async () => {
       const f = input.files?.[0];
       if (!f) return resolve(null);
@@ -657,11 +756,43 @@ export async function pickAndOpenScript() {
         resolve(null);
       }
     };
+    input.oncancel = () => resolve(null);
     input.click();
   });
 }
 
 /** 浏览器目录树点击文件条目打开 */
+const backgroundProofChanges = new WeakMap();
+
+export function takeBackgroundProofChanges(doc) {
+  const changes = backgroundProofChanges.get(doc);
+  backgroundProofChanges.delete(doc);
+  return changes;
+}
+
+export async function openUnopenedDocForCrossFileEdit(fileGroup) {
+  if (fileGroup.skipped || fileGroup.writebackDisabled) return null;
+  const existing = findOpenProjectDocument(fileGroup, documentsStore.list);
+  if (existing) return existing;
+  const { path, handle, relPath, projectId } = fileGroup;
+  if (!path && !handle) return null;
+  try {
+    const file = path ? null : await handle.getFile();
+    const res = await platform.readFile(path ? { path } : file);
+    if (res.lossy || !res.content?.trim() || res.content.includes('\0') || isRecordPackJson(res.content)) return null;
+    const stat = path ? res.stat || await platform.fileStat(path) : null;
+    return await openScriptFromText({
+      name: (relPath || fileGroup.name).split(/[\\/]/).pop(),
+      path, relPath, key: projectId ? `browser-dir:${projectId}/${relPath}` : fileGroup.fileKey,
+      rawText: res.content, encoding: res.encoding, bom: !!res.bom, browserHandle: handle,
+      fileStat: stat, background: true,
+    });
+  } catch (e) {
+    toast.error(e?.message || '读取项目脚本失败');
+    return null;
+  }
+}
+
 export async function openProjectTreeEntry(entry) {
   if (!entry || entry.kind !== 'file') return null;
   if (entry.path) return openScriptPath(entry.path);
@@ -782,14 +913,9 @@ export async function redecodeActiveDocument(newEncoding) {
   const revAtRead = doc.editRevision || 0;
 
   try {
-    let offlineRules = [];
-    try {
-      const fw = await import('../state/format-wizard.svelte.js');
-      if (!fw.formatWizardState.loaded) await fw.loadOfflineFormatRules();
-      offlineRules = fw.formatWizardState.rules || [];
-    } catch (e) { /* 忽略 */ }
     const res = await platform.readFile({ path: targetPath, encoding: newEncoding });
-    let parsed = parseScriptText(res.content, offlineRules);
+    const offlineRules = await loadProjectOfflineRules();
+    let parsed = await parseWithFormatGuidance(res.content, offlineRules, doc.name);
     let writebackDisabled = false;
     if (Array.isArray(parsed.ambiguousCandidates) && parsed.ambiguousCandidates.length > 1) {
       const resolved = await resolveAmbiguousOfflineFormat(doc.name, res.content, parsed.ambiguousCandidates);
@@ -818,9 +944,11 @@ export async function redecodeActiveDocument(newEncoding) {
     doc.writeEncoding = effectiveSourceEncoding(doc.sourceEncoding, doc.sourceBom);
     doc.offlineRule = parsed.offlineRule || null;
     doc.offlineDocument = parsed.offlineDocument || parsed.paras[0]?.offlineDocument || null;
-    doc.jsonMeta = parsed.jsonMeta || null;
-    const unsupportedJson = /\.json$/i.test(String(doc.name || '')) && !parsed.jsonMeta && !parsed.offlineRule;
-    doc.writebackDisabled = writebackDisabled || !!parsed.writebackDisabled || unsupportedJson;
+    Object.assign(doc, { codecMeta: parsed.codecMeta || null, tokenProfile: parsed.tokenProfile || 'default' });
+    const unsupportedScript = unsupportedNamedScript(doc.name, parsed);
+    doc.writebackDisabled = writebackDisabled || !!parsed.writebackDisabled || unsupportedScript;
+    doc.formatGuidance = parsed.formatGuidance || null;
+    showFormatGuidance(doc, parsed);
     doc.structureRevision = (doc.structureRevision || 0) + 1;
     doc.fileStat = stat;
     doc.undoStack = [];
@@ -859,14 +987,14 @@ async function saveDocumentCore(doc) {
     return exportActiveRecordPack(doc);
   }
   if (doc.writebackDisabled) {
-    toast.warning('当前文档因多格式歧义已禁用原地写回，请使用导出功能另存。');
+    toast.warning('当前文档已禁用原地写回，请使用导出功能另存。');
     return false;
   }
 
   // 在序列化前锁定当前修订号与本批次字段快照：保存期间如有新编辑，写完绝不误清脏态或推进未写出内容为磁盘基准
   const savedRevision = doc.editRevision || 0;
   const savedFieldSnapshot = (doc.paras || []).map((p) => ({
-    translation: p?.translation || '',
+    translation: doc.codecMeta?.kind === 'renpy' ? renpyTargetValue(p) : p?.translation || '',
     nameTr: p?.nameTr || '',
   }));
   let content;
@@ -1133,8 +1261,9 @@ export async function exportActiveDocument(format = 'original') {
 
 async function findBatchTarget(dir, outName, occupied) {
   const dot = outName.lastIndexOf('.');
-  const stem = dot > 0 ? outName.slice(0, dot) : outName;
-  const ext = dot > 0 ? outName.slice(dot) : '';
+  const hasExtension = dot > outName.lastIndexOf('/') + 1;
+  const stem = hasExtension ? outName.slice(0, dot) : outName;
+  const ext = hasExtension ? outName.slice(dot) : '';
   for (let attempt = 0; ; attempt++) {
     const suffix = attempt === 0 ? '' : attempt === 1 ? '.export' : `.export_${attempt}`;
     const name = `${stem}${suffix}${ext}`;
@@ -1149,7 +1278,7 @@ async function findBatchTarget(dir, outName, occupied) {
   }
 }
 
-export async function batchExportOpenDocuments(format = 'bilingual') {
+export async function batchExportOpenDocuments(format = 'bilingual', { preserveHierarchy = false } = {}) {
   if (batchExportRunning) return null;
   const docs = documentsStore.list;
   if (!docs.length) {
@@ -1159,92 +1288,174 @@ export async function batchExportOpenDocuments(format = 'bilingual') {
 
   batchExportRunning = true;
   try {
-    const plan = buildBatchExportPlan(docs, {
-      format,
-      serializeOriginal: (doc) => serializeDocument(doc, { exportCopy: true }),
-    });
-    const { exportable, skipped } = plan.summary;
-    if (!exportable) {
-      const reasons = [...new Set(plan.items.map((item) => item.skipReason))];
-      toast.warning(`已跳过 ${skipped} 份 · ${reasons.join('；')}`);
+    const root = getActiveProjectRoot();
+    const scopedDocs = preserveHierarchy ? docs.map((doc) => ({
+      ...doc,
+      relPath: doc.relPath || (isPathInsideDir(doc.path, root) ? relativeProjectPath(doc.path, root) : ''),
+    })) : docs;
+    const report = await writeBatchExports(scopedDocs, { format, preserveHierarchy, sources: docs });
+    if (!report) return null;
+    const { exported, failed, dirPath } = report;
+    const skipped = report.skipped.length;
+    if (skipped === docs.length) {
+      toast.warning(`已跳过 ${skipped} 份 · ${[...new Set(report.skipped.map(({ reason }) => reason))].join('；')}`);
       return { written: 0, skipped };
     }
-
-    const skippedNote = skipped ? ` · 跳过 ${skipped} 份` : '';
-    if (!platform.isDesktop()) {
-      const exportableItems = plan.items.filter((item) => !item.skipped);
-      if (plan.format === 'original') {
-        for (const item of exportableItems) {
-          await platform.downloadText(item.text, item.outName);
-        }
-        toast.success(`已逐份导出原格式 ${exportable} 份${skippedNote}`);
-        return { written: exportable, skipped, combined: false };
-      }
-      const text = buildCombinedExportText(plan.items, {
-        format: plan.format,
-        nl: plan.format === 'csv' ? '\r\n' : '\n',
-      });
-      await platform.downloadText(text, suggestExportName('galweave-batch.txt', plan.format));
-      toast.success(`已合并导出 ${exportable} 份${skippedNote}`);
-      return { written: exportable, skipped, combined: true };
-    }
-
-    const dirPath = await platform.pickDirDialog();
-    if (!dirPath) return null;
-    const sep = dirPath.includes('\\') ? '\\' : '/';
-    const dir = dirPath.replace(/[\\/]+$/, '') + sep;
-    const docsById = new Map(docs.map((d) => [d.id, d]));
-    const originals = new Set([...docs, ...documentsStore.list]
-      .filter((doc) => doc.path).map((doc) => normalizePath(doc.path).toLowerCase()));
-    const items = plan.items.filter((item) => !item.skipped);
-    const occupied = new Set([...originals, ...items.map((item) => normalizePath(dir + item.outName).toLowerCase())]);
-    let written = 0;
-    let failed = 0;
-    let firstFailure = '';
-    for (const item of items) {
-      const preferred = normalizePath(dir + item.outName).toLowerCase();
-      if (!originals.has(preferred)) occupied.delete(preferred);
-      const srcDoc = docsById.get(item.docId);
-      const writeEnc = plan.format === 'original' && srcDoc
-        ? normalizeEncoding(srcDoc.writeEncoding || effectiveSourceEncoding(srcDoc.sourceEncoding, srcDoc.sourceBom))
-        : 'utf-8';
-      try {
-        let done = false;
-        for (let retry = 0; retry < 50; retry += 1) {
-          const target = await findBatchTarget(dir, item.outName, occupied);
-          try {
-            const result = await platform.writeFile(target.path, item.text, target.name, {
-              encoding: writeEnc,
-              noBackup: true,
-              createNew: true,
-            });
-            if (result === false || result?.atomic === false) throw new Error('写入未完成');
-            done = true;
-            break;
-          } catch (writeErr) {
-            if (String(writeErr?.message || writeErr).includes('ALREADY_EXISTS')) {
-              continue;
-            }
-            throw writeErr;
-          }
-        }
-        if (!done) throw new Error('同名冲突重试次数超限');
-        written++;
-      } catch (error) {
-        failed++;
-        firstFailure ||= `${item.name}（${error?.message || error}）`;
-      }
-    }
-
-    const message = `已导出 ${written} 份${skippedNote}`;
-    if (failed) toast.warning(`${message} · 写入失败 ${failed} 份 · ${firstFailure}`);
+    const written = exported.length;
+    const combined = report.format !== 'original';
+    const action = dirPath ? '导出' : combined ? '合并导出' : '逐份导出原格式';
+    const message = `已${action} ${written} 份${skipped ? ` · 跳过 ${skipped} 份` : ''}`;
+    if (failed.length) toast.warning(`${message} · 写入失败 ${failed.length} 份 · ${failed[0].relPath}（${failed[0].reason}）`);
     else toast.success(message);
-    return { written, skipped, dirPath };
+    return dirPath ? { written, skipped, dirPath } : { written, skipped, combined };
   } catch (error) {
     toast.error(`批量导出失败：${error?.message || error}`);
     return null;
   } finally {
     batchExportRunning = false;
+  }
+}
+
+async function readChecklistExportDoc(record, offlineRules) {
+  const source = record.path ? { path: record.path } : await (record.handle || record.entry?.handle).getFile();
+  const { content, encoding, bom, lossy } = await platform.readFile(source);
+  if (!content?.trim() || content.includes('\0') || isRecordPackJson(content)) {
+    return { paras: [], parseError: '源文件已变更或不是可导出的台本' };
+  }
+  const parsed = parseScriptText(content, offlineRules, { fileName: record.relPath });
+  const parseConf = getParseConf();
+  if (parsed.ambiguousCandidates?.length) return { paras: [], parseError: '命中多份格式档案，请打开脚本选择格式' };
+  if (unsupportedNamedScript(record.relPath, parsed)) {
+    return { paras: [], parseError: '未匹配受支持的台本结构' };
+  }
+  const progress = await platform.readProgressReadOnly(record.path || record.key);
+  return {
+    ...parsed,
+    rawText: content,
+    parseConf,
+    paras: progress ? mergeSavedState(parsed.paras, progress.data.paras) : parsed.paras,
+    writeEncoding: effectiveSourceEncoding(encoding, bom),
+    sourceLossy: !!lossy,
+  };
+}
+
+export async function batchExportChecklistItems(records, { format = 'original', preserveHierarchy = true } = {}) {
+  if (batchExportRunning) return null;
+  batchExportRunning = true;
+  const report = { dirPath: null, format: normalizeExportFormat(format), exported: [], skipped: [], failed: [] };
+  try {
+    const offlineRules = await loadProjectOfflineRules();
+    const docs = [];
+    for (const [id, record] of records.entries()) {
+      const { relPath } = record;
+      const findOpen = () => documentsStore.getById(record.tabKey)
+        || (record.entry && findOpenProjectDocument(record.entry, documentsStore.list));
+      try {
+        const source = findOpen() || await readChecklistExportDoc(record, offlineRules);
+        const doc = findOpen() || source;
+        const canCopy = format === 'original' && doc.codecMeta && canExportOriginalCopy(doc, { batch: true });
+        const reason = doc.parseError || (!doc.paras?.length && !canCopy ? '未识别到可翻译段落' : '');
+        if (reason) report.skipped.push({ relPath, reason });
+        else docs.push({ ...doc, id, name: doc.name || record.name, relPath });
+      } catch (error) {
+        report.failed.push({ relPath, reason: error?.message || String(error) });
+      }
+    }
+    return await writeBatchExports(docs, { format, preserveHierarchy, sources: records, report });
+  } finally {
+    batchExportRunning = false;
+  }
+}
+
+async function writeBatchExports(docs, { format, preserveHierarchy, sources, report }) {
+  const plan = buildBatchExportPlan(docs, {
+    format, preserveHierarchy, serializeOriginal: (doc) => serializeDocument(doc, { exportCopy: true }),
+  });
+  report ??= { dirPath: null, format: plan.format, exported: [], skipped: [], failed: [] };
+  const docsById = new Map(docs.map((doc) => [doc.id, doc]));
+  const items = [];
+  for (const item of plan.items) {
+    const doc = docsById.get(item.docId);
+    const relPath = doc.relPath || doc.name;
+    if (item.skipped) report.skipped.push({ relPath, reason: item.skipReason });
+    else items.push({ ...item, relPath, doc });
+  }
+  if (!platform.isDesktop()) {
+    await downloadBatchExports(items, report);
+    return report;
+  }
+  if (!items.length) return report;
+
+  report.dirPath = await platform.pickDirDialog();
+  if (!report.dirPath) return null;
+  const dir = normalizePath(report.dirPath).replace(/\/$/, '') + '/';
+  const originals = new Set([...sources, ...documentsStore.list, ...projectState.entries]
+    .filter((source) => source.path).map((source) => normalizePath(source.path).toLowerCase()));
+  // Reserve the other planned names so a collision fallback cannot take one.
+  const occupied = new Set([...originals, ...items.map(({ outName }) => (dir + outName).toLowerCase())]);
+  for (const { relPath, outName, doc, text } of items) {
+    const preferred = (dir + outName).toLowerCase();
+    if (!originals.has(preferred)) occupied.delete(preferred);
+    const encoding = plan.format === 'original'
+      ? normalizeEncoding(doc.writeEncoding || effectiveSourceEncoding(doc.sourceEncoding, doc.sourceBom))
+      : 'utf-8';
+    try {
+      const outRelPath = await writeBatchItem(dir, outName, text, encoding, occupied);
+      report.exported.push({ relPath, outRelPath });
+    } catch (error) {
+      report.failed.push({ relPath, reason: error?.message || String(error) });
+    }
+  }
+  return report;
+}
+
+async function writeBatchItem(dir, outName, text, encoding, occupied) {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const target = await findBatchTarget(dir, outName, occupied);
+    try {
+      const result = await platform.writeFile(target.path, text, target.name, { encoding, noBackup: true, createNew: true });
+      if (result === false || result?.atomic === false) throw new Error('写入未完成');
+      return target.name;
+    } catch (error) {
+      if (!String(error?.message || error).includes('ALREADY_EXISTS')) throw error;
+    }
+  }
+  throw new Error('同名冲突重试次数超限');
+}
+
+async function downloadBatchExports(items, report) {
+  if (report.format !== 'original') {
+    report.browserNote = '浏览器将当前范围合并为一个下载文件。';
+    if (!items.length) return;
+    const outRelPath = suggestExportName('galweave-batch.txt', report.format);
+    try {
+      const sections = items.map((item) => ({ ...item, name: item.outRelPath ? item.relPath : item.name }));
+      const text = buildCombinedExportText(sections, { format: report.format, nl: report.format === 'csv' ? '\r\n' : '\n' });
+      await platform.downloadText(text, outRelPath);
+      report.exported.push(...items.map(({ relPath }) => ({ relPath, outRelPath })));
+    } catch (error) {
+      report.failed.push(...items.map(({ relPath }) => ({ relPath, reason: error?.message || String(error) })));
+    }
+    return;
+  }
+
+  report.browserNote = '浏览器逐份发起 UTF-8 下载，同名脚本会加上目录前缀。';
+  const counts = new Map();
+  for (const { outName } of items) {
+    const name = outName.split('/').at(-1).toLowerCase();
+    counts.set(name, (counts.get(name) || 0) + 1);
+  }
+  const usedNames = new Set();
+  for (const { relPath, outName, text } of items) {
+    const basename = outName.split('/').at(-1);
+    const name = counts.get(basename.toLowerCase()) > 1 ? outName.replaceAll('/', '__') : basename;
+    const outRelPath = safeBatchFileName(name, report.format, usedNames);
+    try {
+      await platform.downloadText(text, outRelPath);
+      report.exported.push({ relPath, outRelPath });
+    } catch (error) {
+      report.failed.push({ relPath, reason: error?.message || String(error) });
+    }
   }
 }
 
@@ -1261,8 +1472,7 @@ export async function exportActiveRecordPack(doc = documentsStore.active) {
       portableKey: ns.portableKey,
     }).catch(() => ({ names: {}, terms: {}, personas: {} }));
 
-    const tmKey = ns.mode === 'record' ? ns.portableKey : (doc.path || ns.projectDir || 'global');
-    const tm = await loadTm(tmKey).catch(() => null);
+    const tm = await getTmDataForDoc(doc).catch(() => null);
     const baseline = await loadBaseline(docKey, doc.paras?.length || 0).catch(() => null);
 
     let history = [];
@@ -1361,7 +1571,7 @@ export async function importRecordPackText(rawJson, displayName = 'record-pack.g
       parseConf: pack.document.parseConf,
       offlineRule: pack.document.offlineRule || null,
       offlineDocument: parsed.paras[0]?.offlineDocument || null,
-      jsonMeta: parsed.jsonMeta || null,
+      ...codecFields(parsed),
       writebackDisabled: !!parsed.writebackDisabled,
       recordKey,
       dirty: true,
@@ -1417,85 +1627,135 @@ export async function mergeRecordPackDocIntoTarget(recordDoc = documentsStore.ac
       targetDoc = documentsStore.getById(picked);
     }
   }
-  if (!targetDoc) return false;
-
-  const packLike = {
-    document: {
-      rows: (recordDoc.paras || []).map((p) => ({
-        orig: p.orig,
-        translation: p.translation || '',
-        nameTr: p.nameTr || '',
-        src: p.src || '',
-        pr: p.pr || { status: 'pending', annotations: [] },
-      })),
-    },
-  };
-  const diff = diffRecordPackAgainstParas(packLike, targetDoc.paras);
-  if (!diff.ok) {
-    toast.warning(diff.reason || '记录包与目标脚本结构不匹配');
+  if (!targetDoc || targetDoc.recordKey) return false;
+  try {
+    const targetNamespace = await platform.resolveProjectNamespace(targetDoc);
+    const packNamespace = platform.namespaceFor(recordDoc);
+    const [packGlossary, currentGlossary, workbench] = await Promise.all([
+      readGlossaryByNamespace(packNamespace),
+      readGlossaryByNamespace(targetNamespace),
+      import('../state/workbench.svelte.js'),
+    ]);
+    if (documentsStore.getById(targetDoc.id) !== targetDoc || documentsStore.getById(recordDoc.id) !== recordDoc) return false;
+    return Boolean(workbench.openRecordPackDiffReview({ recordDoc, targetDoc, packGlossary, currentGlossary, targetNamespace }));
+  } catch (e) {
+    toast.error(e?.message || '无法生成记录包合并预览');
     return false;
   }
-  if (!diff.textDiffs.length && !diff.annoDiffs.length) {
-    toast.info(`记录包与「${targetDoc.name}」内容完全一致，无需合并`);
-    return true;
+}
+
+function sameGlossaryNamespace(a, b) {
+  return (a?.projectDir || null) === (b?.projectDir || null)
+    && (a?.portableKey || '') === (b?.portableKey || '');
+}
+
+export async function applyRecordPackDiffReview(plan, rowChoices, glossaryPicks) {
+  const target = documentsStore.getById(plan.targetDocId);
+  const record = documentsStore.getById(plan.recordDocId);
+  const rows = plan.files[0].rows.map((row) => ({ row, ...resolveRecordPackRowCommit(row, rowChoices[row.i]) }))
+    .filter(({ applyText, applyAnno }) => applyText || applyAnno);
+  const picks = new Set(glossaryPicks);
+  const selectedGlossary = recordPackGlossaryItems(plan.glossaryDelta).filter(({ key }) => picks.has(key));
+  if (!rows.length && !selectedGlossary.length) return false;
+
+  const [proof, { bumpRowEditVersion }, glossary] = await Promise.all([
+    import('../state/proof.svelte.js'), import('../state/mt.svelte.js'), import('../state/glossary.svelte.js'),
+  ]);
+  let ns;
+  let savedGlossary;
+  if (target && selectedGlossary.length) {
+    ns = await platform.resolveProjectNamespace(target);
+    if (ns.portableKey || !sameGlossaryNamespace(ns, plan.targetNamespace)) {
+      toast.warning('目标术语表范围已变化，请重新预览');
+      return false;
+    }
+    savedGlossary = await readGlossaryByNamespace(ns);
+    if (!sameGlossaryNamespace(ns, platform.namespaceFor(target))) {
+      toast.warning('目标术语表范围已变化，请重新预览');
+      return false;
+    }
   }
 
-  const approvedTouch = diff.textDiffs.filter((d) => d.targetApproved).length;
-  const targetIdSnap = targetDoc.id;
-  const recordIdSnap = recordDoc.id;
-  const targetEditRevSnap = targetDoc.editRevision || 0;
-  const targetStructRevSnap = targetDoc.structureRevision || 0;
-  const recordEditRevSnap = recordDoc.editRevision || 0;
-
-  const ok = await confirmDialog({
-    title: `合并记录包到「${targetDoc.name}」`,
-    message: `共核对通过：可更新 ${diff.textDiffs.length} 行译文/译名${approvedTouch ? `（含 ${approvedTouch} 行目标已定稿）` : ''}，合并 ${diff.annoDiffs.length} 行批注/状态。\n\n仅写入内存会话（支持 Ctrl+Z 单次撤销），不会自动覆盖原磁盘文件。确定合并吗？`,
-    confirmLabel: '确认合并到原稿',
-    cancelLabel: '取消',
-  });
-  if (!ok) return false;
-
-  const { bumpRowEditVersion } = await import('../state/mt.svelte.js');
-  const proofMod = diff.annoDiffs.length ? await import('../state/proof.svelte.js').catch(() => null) : null;
-
-  const liveTarget = documentsStore.getById(targetIdSnap);
-  const liveRecord = documentsStore.getById(recordIdSnap);
-  if (!liveTarget || !liveRecord
-    || (liveTarget.editRevision || 0) !== targetEditRevSnap
-    || (liveTarget.structureRevision || 0) !== targetStructRevSnap
-    || (liveRecord.editRevision || 0) !== recordEditRevSnap) {
-    toast.warning('确认期间文档已被关闭或修改，已中止合并以防覆盖，请重新触发');
+  if (target && record) {
+    proof.settleAllInputs(target);
+    proof.settleAllInputs(record);
+  }
+  if (!target || target.recordKey || !record?.recordKey
+    || documentsStore.getById(target.id) !== target || documentsStore.getById(record.id) !== record
+    || (target.editRevision || 0) !== plan.targetEditRev
+    || (target.structureRevision || 0) !== plan.targetStructRev
+    || (record.editRevision || 0) !== plan.recordEditRev) {
+    toast.warning('审阅期间文档已被关闭或修改，请重新预览');
+    return false;
+  }
+  const fresh = buildRecordPackReviewPlan({ targetDoc: target, recordDoc: record });
+  const liveRows = new Map(fresh.files?.[0].rows.map((row) => [row.i, row]));
+  if (!fresh.ok || rows.some(({ row }) => JSON.stringify(liveRows.get(row.i)) !== JSON.stringify(row))) {
+    toast.warning('审阅期间译文或批注已变化，请重新预览');
     return false;
   }
 
-  const changedIndices = [...new Set([...diff.textDiffs.map((d) => d.i), ...diff.annoDiffs.map((d) => d.i)])];
-  documentsStore.pushUndo(liveTarget.id, changedIndices, { includePr: true });
-  for (const d of diff.textDiffs) {
-    const p = liveTarget.paras[d.i];
-    if (!p) continue;
-    p.translation = d.afterTrans;
-    if (p.hasNameSlot !== false) p.nameTr = d.afterName;
-    if (d.src) p.src = d.src;
-    p.done = computeDone(p);
-    bumpRowEditVersion(liveTarget.id, d.i);
+  if (rows.length) {
+    const backgroundChanges = takeBackgroundProofChanges(target);
+    if (backgroundChanges && !proof.getChangesForDoc(target.id).length) proof.seedChangesForDoc(target, backgroundChanges);
+    documentsStore.pushUndo(target.id, rows.map(({ row }) => row.i), { includePr: true });
+    for (const { row, applyText, applyAnno } of rows) {
+      const p = target.paras[row.i];
+      if (applyText) {
+        p.translation = row.afterTrans;
+        if (p.hasNameSlot !== false) p.nameTr = row.afterName;
+        p.src = row.src;
+        p.done = computeDone(p);
+        bumpRowEditVersion(target.id, row.i);
+        if (p.pr?.status === 'approved') p.pr.status = 'pending';
+      }
+      if (applyAnno) {
+        p.pr ||= { status: 'pending', annotations: [] };
+        if (row.newAnnos.length) p.pr.annotations = [...(p.pr.annotations || []), ...row.newAnnos.map((anno) => ({ ...anno }))];
+        if (row.status) p.pr.status = row.status;
+      }
+    }
+    documentsStore.bumpRevision(target.id);
+    documentsStore.markDirty(target.id, true);
+    documentsStore.notify();
+    scheduleDocAutosave(target);
+    proof.scheduleProofSave(target);
+    proof.notifyProofChanged();
   }
-  for (const a of diff.annoDiffs) {
-    const p = liveTarget.paras[a.i];
-    if (!p) continue;
-    if (!p.pr) p.pr = { status: 'pending', annotations: [] };
-    if (a.newAnnos.length) p.pr.annotations = [...(p.pr.annotations || []), ...a.newAnnos.map((x) => ({ ...x }))];
-    if (a.status) p.pr.status = a.status;
+
+  let added = 0;
+  if (selectedGlossary.length) {
+    const liveNs = glossary.currentGlossaryNamespace();
+    const active = documentsStore.active;
+    const hasLiveGlossary = active && sameGlossaryNamespace(ns, platform.namespaceFor(active))
+      && sameGlossaryNamespace(ns, liveNs) && !glossary.glossaryState.loading;
+    const current = {};
+    const incoming = {};
+    for (const kind of ['names', 'terms', 'personas']) {
+      current[kind] = { ...savedGlossary[kind], ...(hasLiveGlossary ? glossary.glossaryState.data[kind] : {}) };
+      incoming[kind] = Object.fromEntries(selectedGlossary.filter((entry) => entry.kind === kind)
+        .map((entry) => [entry.src ?? entry.speaker, entry.dst ?? entry.fields]));
+    }
+    const additions = recordPackGlossaryItems(extractRecordPackGlossaryDelta(incoming, current));
+    for (const entry of additions) {
+      Object.defineProperty(current[entry.kind], entry.src ?? entry.speaker, {
+        value: entry.dst ?? entry.fields, enumerable: true, configurable: true, writable: true,
+      });
+    }
+    if (additions.length) {
+      try {
+        await writeGlossaryByNamespace(ns, current, { strict: true });
+        added = additions.length;
+        if (documentsStore.active && sameGlossaryNamespace(ns, platform.namespaceFor(documentsStore.active))) {
+          await glossary.loadGlossaryForDoc(documentsStore.active);
+        }
+      } catch (e) {
+        toast.warning(`${rows.length ? `已合并 ${rows.length} 行，` : ''}术语表保存失败：${e?.message || e}`);
+        return rows.length > 0;
+      }
+    }
   }
-  if (diff.annoDiffs.length && proofMod) {
-    proofMod.scheduleProofSave(liveTarget);
-    proofMod.notifyProofChanged();
-  }
-  documentsStore.bumpRevision(liveTarget.id);
-  documentsStore.markDirty(liveTarget.id, true);
-  documentsStore.activate(liveTarget.id);
-  documentsStore.notify();
-  scheduleDocAutosave(liveTarget);
-  toast.success(`已将记录包差异合并到「${liveTarget.name}」（可 Ctrl+Z 撤销）`);
+  toast.success(`已合并 ${rows.length} 行${rows.length ? '（可 Ctrl+Z 撤销）' : ''}，新增 ${added} 条术语表记录`);
   return true;
 }
 

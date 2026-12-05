@@ -3,14 +3,17 @@
   import { workspace } from '../../state/workspace.svelte.js';
   import { documentsStore } from '../../state/documents.svelte.js';
   import { requestJumpToRow } from '../../state/editor.svelte.js';
-  import { appCommands, currentCommandContext } from '../../state/app-commands.js';
+  import { appCommands, COMMAND_SCOPE_LABELS, currentCommandContext, focusedShortcutContext } from '../../state/app-commands.js';
 
   let query = $state('');
   let selectedIdx = $state(0);
   let inputEl = $state(null);
   let paletteEl = $state(null);
+  let previousFocus = $state(null);
 
-  const ctx = $derived(currentCommandContext());
+  const ctx = $derived({
+    ...currentCommandContext(), ...focusedShortcutContext(previousFocus), mode: workspace.mode, modalOpen: false,
+  });
   const jumpLineNum = $derived.by(() => {
     const m = /^[:：]\s*(\d+)$/.exec(query.trim());
     if (!m) return null;
@@ -27,13 +30,13 @@
           id: `__jump:${jumpLineNum}`,
           title: `跳到第 ${jumpLineNum} 行`,
           group: '快速跳行',
-          shortcut: 'Enter',
+          shortcuts: ['Enter'],
           enabled: true,
           _jumpTo: jumpLineNum - 1,
         },
       ];
     }
-    return appCommands.search(query, { ...ctx, modalOpen: false });
+    return appCommands.search(query, ctx);
   });
 
   function paletteFocusables() {
@@ -46,6 +49,7 @@
   $effect(() => {
     if (!workspace.paletteOpen) return;
     const prev = document.activeElement;
+    previousFocus = prev;
     query = '';
     selectedIdx = 0;
     queueMicrotask(() => inputEl?.focus());
@@ -78,7 +82,7 @@
       requestJumpToRow(cmd._jumpTo, { docId: documentsStore.activeId || '', center: true, focus: true });
       return;
     }
-    appCommands.execute(cmd.id, { ...ctx, modalOpen: false });
+    appCommands.execute(cmd.id, ctx);
   }
 
   function onPaletteKeydown(e) {
@@ -165,10 +169,10 @@
               onmouseenter={() => (selectedIdx = i)}
               onclick={() => runItem(cmd)}
             >
-              <span class="group">{cmd.group}</span>
+              <span class="group">{cmd.group}{cmd.scope && cmd.scope !== 'global' ? ` · ${COMMAND_SCOPE_LABELS[cmd.scope]}` : ''}</span>
               <span class="title">{cmd.title}</span>
               {#if cmd.shortcuts?.[0]}
-                <kbd class="shortcut tabular">{cmd.shortcuts[0]}</kbd>
+                <kbd class="shortcut tabular">{cmd.shortcuts.join(' / ')}</kbd>
               {/if}
             </button>
           {/each}

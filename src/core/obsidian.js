@@ -1,7 +1,7 @@
 // Galweave → 译间 / Obsidian 经验卡。纯逻辑，无 DOM、文件系统或模型状态依赖。
 import { transValue } from './parsers.js';
 
-export const DEFAULT_VAULT = '';
+export const DEFAULT_VAULT = 'E:/Codex/Obsidian/汉化校对积累';
 export const CASE_FOLDER = '校对案例';
 const META = ['id', 'type', 'title', 'project', 'route', 'character', 'location', 'tags', 'status', 'archived', 'createdAt', 'updatedAt'];
 const SECTIONS = { original: '日文原文', before: '原来的译文', after: '采用译文', context: '前后文与场景', note: '我的心得', ai: 'AI 建议（仅供参考）' };

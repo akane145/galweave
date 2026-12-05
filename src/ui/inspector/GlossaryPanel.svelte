@@ -1,4 +1,5 @@
 <script>
+  import { SUGGEST_SHORTCUT } from '../../core/keymap.js';
   import { PERSONA_FIELDS } from '../../core/glossary.js';
   import { parseBatchGlossaryText } from '../../core/glossary-batch.js';
   import { documentsStore } from '../../state/documents.svelte.js';
@@ -250,12 +251,12 @@
         <Button size="sm" onclick={() => {
           const m = pendingMigration;
           pendingMigration = null;
-          previewGlossaryMigration(m);
+          previewGlossaryMigration({ ...m, scope: 'open' });
         }}>预览迁移旧译文</Button>
       </p>
     {/if}
     {#if segment === 'snippets'}
-      <p class="hint">输入缩写后按 <kbd>Tab</kbd> 展开；同名片段以项目设置为准。</p>
+      <p class="hint">输入缩写后按 <kbd>{SUGGEST_SHORTCUT}</kbd> 展开；同名片段以项目设置为准。</p>
     {/if}
     {#if entries[segment].length}
       <ul class="entry-list">
@@ -295,7 +296,7 @@
 {#snippet personaCard(speaker, persona, draft = false)}
   <form class="persona" onsubmit={(event) => savePersona(event, speaker, draft)}>
     <header class="persona-head">
-      <h3>{speaker}</h3>
+      <h3>{persona.displayName ? `${persona.displayName}（${speaker}）` : speaker}</h3>
       <Button size="sm" variant="ghost" iconOnly ariaLabel={draft ? '取消新增人设' : `删除 ${speaker} 的人设`}
         title={draft ? '取消新增' : '删除人设'} onclick={() => {
           if (draft) pendingPersona = null;

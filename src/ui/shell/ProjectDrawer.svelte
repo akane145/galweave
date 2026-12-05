@@ -1,7 +1,12 @@
 <script>
+  import { shortcutHint } from '../../state/app-commands.js';
   import { onDestroy } from 'svelte';
   import Icon from '../primitives/Icon.svelte';
   import Button from '../primitives/Button.svelte';
+  import Segmented from '../primitives/Segmented.svelte';
+  import { extractSceneOutline } from '../../core/scene-outline.js';
+  import { requestJumpToRow, setSpeakerFilter } from '../../state/editor.svelte.js';
+  import { getPinnedRows, projectNavigation, setProofFilter, toggleRowPin } from '../../state/proof.svelte.js';
   import Dialog from '../primitives/Dialog.svelte';
   import { EXPORT_FORMATS } from '../../core/exporter.js';
   import { aggregateProjectProgress, summarizeParsedParas } from '../../core/project-progress.js';
@@ -9,10 +14,32 @@
   import { documentsStore } from '../../state/documents.svelte.js';
   import { confirmDialog } from '../../state/dialogs.svelte.js';
   import { openContextMenu } from '../../state/contextmenu.svelte.js';
-  import { workspace } from '../../state/workspace.svelte.js';
+  import { closeDeliveryChecklist, openDeliveryChecklist, workspace } from '../../state/workspace.svelte.js';
+  import { deliveryChecklistNeedsScan, refreshDeliveryChecklist } from '../../state/delivery.svelte.js';
   import { findOpenProjectDocument, progressKeyForEntry, projectState, scanProjectProgress } from '../../state/project.svelte.js';
   import { appCommands, currentCommandContext } from '../../state/app-commands.js';
   import { openProjectTreeEntry, closeDocumentSession, batchExportOpenDocuments } from '../../services/document-service.js';
+
+  const tabs = [
+    { id: 'files', label: '文件' },
+    { id: 'outline', label: '大纲' },
+    { id: 'bookmarks', label: '书签' },
+  ];
+  const activeDoc = $derived(documentsStore.active);
+  const outline = $derived.by(() => {
+    void documentsStore.contentVersion;
+    return extractSceneOutline(activeDoc?.paras, { rawText: activeDoc?.rawText || '' });
+  });
+  const pinnedRows = $derived(getPinnedRows(activeDoc));
+
+  function jumpToRow(index) {
+    if (!activeDoc) return;
+    workspace.mainView = 'editor';
+    setSpeakerFilter('');
+    setProofFilter('all');
+    workspace.projectDrawerOpen = false;
+    requestJumpToRow(index, { docId: activeDoc.id, center: true, focus: true });
+  }
 
   const docs = $derived(documentsStore.list);
   const activeId = $derived(documentsStore.activeId);
@@ -167,7 +194,18 @@
 
   function handleDocClick(docId) {
     if (performance.now() < suppressClickUntil) return;
+    closeDeliveryChecklist();
     documentsStore.activate(docId);
+  }
+
+  function handleTreeClick(entry) {
+    closeDeliveryChecklist();
+    return openProjectTreeEntry(entry);
+  }
+
+  function handleDeliveryClick() {
+    openDeliveryChecklist();
+    if (deliveryChecklistNeedsScan()) void refreshDeliveryChecklist();
   }
 
   function moveDoc(docId, toIndex, refocus = false) {
@@ -224,14 +262,49 @@
         size="sm"
         iconOnly
         ariaLabel="收起项目抽屉"
-        title="收起 (Ctrl+B)"
+        title={shortcutHint('view.projectDrawer', '收起')}
         onclick={closeDrawerAndRestoreFocus}
       >
         <Icon name="x" size={15} />
       </Button>
     </header>
 
+    <div class="drawer-tabs">
+      <Segmented options={tabs} value={projectNavigation.tab} ariaLabel="项目导航"
+        onchange={(tab) => (projectNavigation.tab = tab)} />
+    </div>
     <div class="drawer-scroll">
+      {#if projectNavigation.tab === 'outline'}
+        <ul class="doc-list">
+          {#each outline as scene (scene.id)}
+            <li>
+              <button type="button" class="tree-file scene-link" onclick={() => jumpToRow(scene.startRow)}>
+                <span>{scene.title}</span>
+                <small>第 {scene.startRow + 1}–{scene.endRow + 1} 行 · {scene.doneRows}/{scene.totalRows}</small>
+                <progress max={scene.totalRows} value={scene.doneRows} aria-label="翻译进度"></progress>
+              </button>
+            </li>
+          {:else}
+            <li class="empty-note">{activeDoc ? '当前脚本没有场景标记。' : '打开脚本后可查看大纲。'}</li>
+          {/each}
+        </ul>
+      {:else if projectNavigation.tab === 'bookmarks'}
+        <ul class="doc-list">
+          {#each pinnedRows as index (index)}
+            {@const row = activeDoc.paras[index]}
+            <li class="doc-row">
+              <button type="button" class="doc-btn" onclick={() => jumpToRow(index)}>
+                <span class="tabular">#{index + 1}</span>
+                <span class="doc-label" lang="ja">{row.name ? row.name + ' · ' : ''}{row.content || row.orig}</span>
+              </button>
+              <Button size="sm" variant="ghost" iconOnly ariaLabel={'移除第 ' + (index + 1) + ' 行书签'}
+                onclick={() => toggleRowPin(index, activeDoc)}><Icon name="x" size={13} /></Button>
+            </li>
+          {:else}
+            <li class="empty-note">{activeDoc ? '当前脚本没有行书签。' : '打开脚本后可查看书签。'}</li>
+          {/each}
+        </ul>
+      {:else}
       <section class="section">
         <div class="sec-head">
           <span>已打开文档</span>
@@ -329,6 +402,12 @@
             <span>打开单文件</span>
           </Button>
         </div>
+        <Button
+          size="sm"
+          active={workspace.mainView === 'delivery'}
+          ariaPressed={workspace.mainView === 'delivery'}
+          onclick={handleDeliveryClick}
+        >交付清单</Button>
         {#if projectState.entries.length > 0}
           <div class="scan-summary tabular" role="status">
             {#if projectState.scanning}
@@ -350,7 +429,7 @@
                   <button
                     type="button"
                     class="tree-file"
-                    onclick={() => openProjectTreeEntry(ent)}
+                    onclick={() => handleTreeClick(ent)}
                   >
                     <Icon name="file-text" size={13} />
                     <span>{ent.name}</span>
@@ -366,6 +445,7 @@
           <p class="empty-note">选择脚本目录后，此处按自然序展示项目文件树。</p>
         {/if}
       </section>
+      {/if}
     </div>
 
     <footer class="drawer-foot">
@@ -418,6 +498,11 @@
 </Dialog>
 
 <style>
+  .drawer-tabs { padding: var(--sp-2) var(--sp-3) 0; }
+  .scene-link { display: grid; gap: var(--sp-1); }
+  .scene-link span { width: 100%; }
+  .scene-link small { color: var(--ink-mid); }
+  .scene-link progress { width: 100%; height: 4px; accent-color: var(--accent); }
   .project-drawer {
     width: 256px;
     flex-shrink: 0;

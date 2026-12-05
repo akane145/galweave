@@ -4,13 +4,18 @@
   import Icon from '../primitives/Icon.svelte';
   import Segmented from '../primitives/Segmented.svelte';
   import { parseFormatAny } from '../../core/offline-formats.js';
+  import { BUILTIN_FORMAT_PRESETS, BUILTIN_PARSER_CATALOG } from '../../core/format-presets.js';
   import { documentsStore } from '../../state/documents.svelte.js';
+  import { choiceDialog } from '../../state/dialogs.svelte.js';
+  import { projectFormatRulesPath } from '../../state/project.svelte.js';
   import {
     FIELD_LABEL,
     FIELD_NAMES,
+    copyPresetToMyRules,
     deleteOfflineFormatRule,
     editOfflineFormatRule,
     exportOfflineFormatRule,
+    exportOfflineFormatPack,
     formatWizardState,
     importOfflineFormatRulesFromText,
     loadOfflineFormatRules,
@@ -55,9 +60,15 @@
   let detecting = $state(false);
   let detectSummary = $state(null);
   let importInputEl = $state(null);
+  let importedMeta = $state(null);
+  let packSelection = $state([]);
+  let packMeta = $state({ name: '', author: '', tool: '', notes: '' });
+  let includeSamples = $state(false);
+  let exporting = $state(false);
+  const selectedRules = $derived(formatWizardState.rules.filter(rule => packSelection.includes(rule)));
   const preview = $derived(tested?.editor === editor && tested.probe === probeText ? tested : null);
   const canReparseActive = $derived(
-    !!documentsStore.active?.rawText && !documentsStore.active.recordKey && !documentsStore.active.jsonMeta,
+    !!documentsStore.active?.rawText && !documentsStore.active.recordKey && !documentsStore.active.codecMeta,
   );
 
   async function applyToCurrentDoc() {
@@ -159,11 +170,35 @@
     importing = true;
     try {
       const text = await file.text();
-      await importOfflineFormatRulesFromText(text);
+      const path = projectFormatRulesPath();
+      const scope = path ? await choiceDialog({
+        title: '导入规则的位置',
+        choices: [
+          { id: 'global', label: '全局' },
+          { id: 'project', label: '当前项目', hint: '.galweave/formats.json' },
+        ],
+      }) : 'global';
+      if (!scope) return;
+      const result = await importOfflineFormatRulesFromText(text, { projectPath: scope === 'project' ? path : '' });
+      if (result.ok) importedMeta = result.meta || null;
     } catch (e) {
       toast.error(`无法读取规则文件：${e?.message || e}`);
     } finally {
       importing = false;
+    }
+  }
+
+  function togglePackRule(rule) {
+    packSelection = packSelection.includes(rule) ? packSelection.filter(item => item !== rule) : [...packSelection, rule];
+  }
+
+  async function exportPack() {
+    if (!selectedRules.length || exporting) return;
+    exporting = true;
+    try {
+      await exportOfflineFormatPack(selectedRules, { meta: packMeta, includeSamples });
+    } finally {
+      exporting = false;
     }
   }
 </script>
@@ -204,6 +239,14 @@
         自动侦测预览（只读）：原文标记 <code>{detectSummary.openMark || '未检出'}</code> · 译文标记 <code>{detectSummary.closeMark || '未检出'}</code> · 配对 {detectSummary.pairs} 组（置信度 {Math.round(detectSummary.confidence * 100)}%）
       </p>
     {/if}
+    {#if importedMeta}
+      <p class="muted" role="status">
+        规则包：{importedMeta.name || '未命名'}
+        {#if importedMeta.author} · 作者 {importedMeta.author}{/if}
+        {#if importedMeta.tool} · 工具 {importedMeta.tool}{/if}
+        {#if importedMeta.notes} · {importedMeta.notes}{/if}
+      </p>
+    {/if}
     {#if !formatWizardState.loaded}
       <p class="muted" role="status">正在加载规则…</p>
     {:else if formatWizardState.rules.length}
@@ -211,7 +254,10 @@
         {#each formatWizardState.rules as rule, index (index)}
           <li class="toolbar" class:current={formatWizardState.editingIndex === index}>
             <div>
-              <strong>{rule.name}</strong>
+              <label>
+                <input type="checkbox" checked={packSelection.includes(rule)} onchange={() => togglePackRule(rule)} aria-label={'选入规则包：' + rule.name} />
+                <strong>{rule.name}</strong>
+              </label>
               <div class="muted">{rule.sourcePatterns.length} 个布局 · {rule.pairing === 'id' ? '按编号' : '按顺序'}</div>
             </div>
             <div class="actions">
@@ -226,10 +272,43 @@
           </li>
         {/each}
       </ul>
+      {#if selectedRules.length}
+        <div class="fields">
+          <label>规则包名称 <input bind:value={packMeta.name} /></label>
+          <label>作者 <input bind:value={packMeta.author} /></label>
+          <label>工具 <input bind:value={packMeta.tool} /></label>
+          <label>备注 <input bind:value={packMeta.notes} /></label>
+          <label>
+            <input type="checkbox" bind:checked={includeSamples} disabled={!documentsStore.active?.rawText} />
+            附上当前脚本中匹配所选规则的样本。样本包含剧本原文和译文，分享前请确认。
+          </label>
+          <Button size="sm" busy={exporting} onclick={exportPack}>导出规则包（{selectedRules.length} 条）</Button>
+        </div>
+      {/if}
     {:else}
       <p class="muted">暂无已保存的规则。</p>
     {/if}
   </section>
+
+  <details class="saved">
+    <summary>内置格式预设与解析器</summary>
+    <ul class="saved-list">
+      {#each BUILTIN_FORMAT_PRESETS as preset (preset.presetId)}
+        <li>
+          <div class="toolbar">
+            <div><strong>{preset.title}</strong><div class="muted">{preset.tool} · {preset.description}</div></div>
+            <Button size="sm" variant="ghost" disabled={saving || deleting || importing} onclick={() => copyPresetToMyRules(preset)}>
+              复制为我的规则
+            </Button>
+          </div>
+          <pre>{preset.sampleLines.join('\n')}</pre>
+        </li>
+      {/each}
+      {#each BUILTIN_PARSER_CATALOG as parser (parser.title)}
+        <li><strong>{parser.title}</strong><div class="muted">{parser.description} 无需添加规则。</div></li>
+      {/each}
+    </ul>
+  </details>
 
   <div class="step-nav">
     <Segmented options={steps} value={formatWizardState.step} ariaLabel="格式向导步骤" onchange={(step) => (formatWizardState.step = step)} />

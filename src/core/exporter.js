@@ -19,7 +19,7 @@ import { csvField } from './csv.js';
 function hasRealTranslation(p){
   if (!p) return false;
   if (String(transValue(p) || '').trim() === '') return false;
-  return !(p.mirror && isPlaceholderTrans(p));
+  return !((p.mirror || p.mirrorPlaceholder) && isPlaceholderTrans(p));
 }
 
 /* ---------------- 格式表 ---------------- */
@@ -78,7 +78,8 @@ export function exportEntries(paras){
       no: p.id ? String(p.id) : String(i + 1),
       speaker: isName ? '' : String((p.nameTr || p.name || '')).trim(),
       original: isName ? String(p.name || '') : String(p.content || ''),
-      translation: isName ? String((p.nameTr || p.name || '')).trim() : String(transValue(p) || ''),
+      translation: isName ? String((p.nameTr || p.name || '')).trim()
+        : p.mirrorPlaceholder && isPlaceholderTrans(p) ? '' : String(transValue(p) || ''),
       isName,
     };
   });

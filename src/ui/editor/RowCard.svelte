@@ -5,15 +5,18 @@
   import { rowStatusInfo } from '../../core/rowstatus.js';
   import { byteCount, usageLevel, formatByteTitle, encodingLabel } from '../../core/bytes.js';
   import { visualWidth, widthLevel, formatWidthTitle, formatWidth, wrapTextByWidth, suggestBreak } from '../../core/width.js';
-  import { transValue } from '../../core/parsers.js';
+  import { scanTerms, transValue } from '../../core/parsers.js';
   import { analyzeRowQA } from '../../core/qa.js';
   import { currentToken, matchSuggestions } from '../../core/suggest.js';
+  import { applyBracketKey, detectOuterBrackets, isUntouchedSeed } from '../../core/bracket-pair.js';
+  import { extractWordAtOffset } from '../../core/ja-segment.js';
   import { editorKeyAction, selectionFor, nextMissingControlToken, detectSuggestedBreakToken } from '../../core/editor-navigation.js';
   import { mapSelectionAfterEdits } from '../../core/glossary-batch.js';
   import { documentsStore } from '../../state/documents.svelte.js';
+  import { getEffectiveKanaWhitelist, proofState } from '../../state/proof.svelte.js';
   import { settingsStore } from '../../state/settings.svelte.js';
   import { editorState } from '../../state/editor.svelte.js';
-  import { replaceGlossaryTermsInActiveRow } from '../../state/glossary.svelte.js';
+  import { glossaryState, replaceGlossaryTermsInActiveRow } from '../../state/glossary.svelte.js';
   import { openContextMenu } from '../../state/contextmenu.svelte.js';
   import {
     dictState,
@@ -21,10 +24,13 @@
     lookupByPreference,
     openDictInspector,
   } from '../../state/dict.svelte.js';
-  import { openWorkbench, workspace } from '../../state/workspace.svelte.js';
+  import { openWorkbench } from '../../state/workspace.svelte.js';
   import { openKbCaptureFromRow } from '../../state/proof-kb.svelte.js';
   import { toast } from '../../state/toast.svelte.js';
-  import { IS_NO_MT } from '../../state/app-commands.js';
+  import {
+    appCommands, currentCommandContext, IS_NO_MT, registerShortcutContext, ROW_TERM_COMMANDS, shortcutHint, shortcutLabel,
+  } from '../../state/app-commands.js';
+  import { eventToShortcut, navigationShortcuts, normalizeShortcut } from '../../core/keymap.js';
 
   let {
     docId = '',
@@ -37,6 +43,8 @@
     src = '',
     done = false,
     proofStatus = 'pending',
+    pinned = false,
+    ontogglepin = undefined,
     active = false,
     proofEnabled = false,
     split = false,
@@ -72,6 +80,8 @@
   let annoComposerOpen = $state(false);
   let sgItems = $state([]);
   let sgSel = $state(0);
+  let bracketSeed = $state(null);
+  let hadSelectionBeforeOrigClick = false;
   let lastAutoResizeKey = '';
   let rightClickSelWord = '';
 
@@ -85,26 +95,51 @@
     void translation;
     return transValue(para);
   });
-  const origSegments = $derived(buildRowSegments(index, para?.content || '', matches, terms));
+  const tokenProfile = $derived(para?.tokenProfile);
+  const speakerAlias = $derived(glossaryState.data.personas[para?.name]?.displayName);
+  const origSegments = $derived(buildRowSegments(index, para?.content || '', matches, terms, tokenProfile));
+  const rowMatchedTerms = $derived.by(() => {
+    const hits = scanTerms(para?.content || '', terms);
+    const seen = Object.create(null);
+    return hits.filter(({ src, dst }) => {
+      if (!dst || seen[src]) return false;
+      seen[src] = true;
+      return true;
+    });
+  });
+  const showLockedBrackets = $derived(!!para?.brackets);
+
+  function termTitle(seg) {
+    const idx = rowMatchedTerms.findIndex((term) => term.src === seg.text && term.dst === seg.dst);
+    const command = ROW_TERM_COMMANDS[idx];
+    const label = command && !para?.readOnly ? shortcutLabel(command) : '';
+    return `术语：${seg.text} → ${seg.dst}（点击插入译文${label ? ` / ${label}` : ''}）`;
+  }
 
   // 双口径容量计算（字节与全角字位完全独立）
   const byteVal = $derived(byteCount(displayTrans, prefs.byteEncoding));
   const byteLv = $derived(prefs.byteLimit > 0 ? usageLevel(byteVal, prefs.byteLimit) : 'ok');
-  const widthVal = $derived(visualWidth(displayTrans));
+  const widthVal = $derived(visualWidth(displayTrans, tokenProfile));
   const widthLv = $derived(prefs.widthLimit > 0 ? widthLevel(widthVal, prefs.widthLimit) : 'ok');
 
   const wrapLines = $derived(
-    wrapOpen && prefs.widthLimit > 0 ? wrapTextByWidth(displayTrans, prefs.widthLimit) : [],
+    wrapOpen && prefs.widthLimit > 0 ? wrapTextByWidth(displayTrans, prefs.widthLimit, tokenProfile) : [],
   );
   const breakHint = $derived(
-    prefs.widthLimit > 0 && widthVal > prefs.widthLimit ? suggestBreak(displayTrans, prefs.widthLimit) : null,
+    !para?.readOnly && prefs.widthLimit > 0 && widthVal > prefs.widthLimit ? suggestBreak(displayTrans, prefs.widthLimit, tokenProfile) : null,
   );
 
   // 行级 QA 提示（复用 qa.js 阈值，不另设标准；只随本行 translation/qaEntries 重算）
   const rowQa = $derived.by(() => {
     void translation;
+    void proofState.version;
     if (!para || para.isName) return [];
-    return analyzeRowQA(para, qaEntries, { checkControls: !!prefs.checkControls })?.issues || [];
+    return analyzeRowQA(para, qaEntries, {
+      checkControls: !!prefs.checkControls,
+      tokenProfile,
+      checkKana: true,
+      kanaWhitelist: getEffectiveKanaWhitelist(),
+    }).issues;
   });
   const firstQa = $derived(rowQa[0] || null);
   const openAnnoCount = $derived(annotations.length ? annotations.filter((a) => !a.resolved).length : 0);
@@ -167,7 +202,7 @@
     const target = para?.isName ? nameEl : transEl;
     if (!target) return;
     target.focus({ preventScroll: true });
-    if (restoreSel && savedSelection) {
+    if (restoreSel && savedSelection && !(target === transEl && isUntouchedSeed(target.value, bracketSeed))) {
       const sel = selectionFor(savedSelection, target.value.length);
       try {
         target.setSelectionRange(sel.start, sel.end, sel.direction);
@@ -190,7 +225,7 @@
   }
 
   function updateSuggest() {
-    if (isComposing || !transEl) {
+    if (isComposing || !transEl || para?.readOnly) {
       closeSuggest();
       return;
     }
@@ -199,21 +234,46 @@
       closeSuggest();
       return;
     }
-    const hits = matchSuggestions(tok, terms, snippets, 6);
+    const hits = matchSuggestions(tok, terms, snippets, 6, { rowOrig: para?.content });
     sgItems = hits;
     sgSel = 0;
     editorState.suggestOpen = hits.length > 0;
   }
 
+  function focusTranslation(e) {
+    onfocusrow?.(index);
+    const el = e.currentTarget;
+    if (!prefs.autoBrackets || done || para?.isName || para?.readOnly || el.value || displayTrans) return;
+    const pair = detectOuterBrackets(para?.content, tokenProfile);
+    if (!pair || (para?.brackets && pair.open === '「')) return;
+    bracketSeed = pair;
+    el.value = pair.open + pair.close;
+    el.setSelectionRange(1, 1);
+  }
+
+  function clearBracketSeed(el) {
+    if (isUntouchedSeed(el.value, bracketSeed)) el.value = displayTrans || '';
+    bracketSeed = null;
+  }
+
+  function commitTranslation(el, value, start, end, forceUndo = false) {
+    const pair = bracketSeed;
+    if (isUntouchedSeed(value, pair)) return;
+    bracketSeed = null;
+    if (el && el.value !== value) el.value = value;
+    if (el && (el.selectionStart !== start || el.selectionEnd !== end)) el.setSelectionRange(start, end);
+    if (value || !pair) ontransinput?.(index, value, forceUndo);
+  }
+
   function insertAtCursor(text) {
-    if (!text) return;
+    if (!text || para?.readOnly) return;
     if (para?.isName) {
       onnameinput?.(index, (para.nameTr || '') + text);
       return;
     }
     const el = transEl;
-    const cur = displayTrans;
     const isFocused = typeof document !== 'undefined' && !!el && document.activeElement === el;
+    const cur = isFocused && bracketSeed && !displayTrans ? el.value : displayTrans;
     let start = cur.length;
     let end = cur.length;
     if (isFocused) {
@@ -225,16 +285,25 @@
       end = sel.end;
     }
     const next = cur.slice(0, start) + text + cur.slice(end);
-    ontransinput?.(index, next);
+    const pos = start + text.length;
+    if (isFocused) commitTranslation(el, next, pos, pos);
+    else ontransinput?.(index, next);
+    closeSuggest();
     onfocusrow?.(index);
     queueMicrotask(() => {
       if (el) {
-        const pos = start + text.length;
         el.focus({ preventScroll: true });
-        el.setSelectionRange(pos, pos);
+        if (!isFocused) el.setSelectionRange(pos, pos);
         autoResize(true);
       }
     });
+  }
+
+  function insertRowTerm(slotIdx) {
+    const term = rowMatchedTerms[slotIdx];
+    if (!term || para?.readOnly) return false;
+    insertAtCursor(term.dst);
+    return true;
   }
 
   function applySuggestion(item) {
@@ -244,15 +313,9 @@
     const tok = currentToken(val, caret);
     const start = Math.max(0, caret - (tok ? tok.length : 0));
     const next = val.slice(0, start) + item.dst + val.slice(caret);
-    ontransinput?.(index, next);
+    const pos = start + item.dst.length;
+    commitTranslation(transEl, next, pos, pos);
     closeSuggest();
-    queueMicrotask(() => {
-      if (transEl) {
-        const pos = start + item.dst.length;
-        transEl.focus({ preventScroll: true });
-        transEl.setSelectionRange(pos, pos);
-      }
-    });
   }
 
   function replaceRowTerms(targetEl = null) {
@@ -278,55 +341,83 @@
     }
   }
 
-  function handleTransKeydown(e) {
-    if (e.isComposing || e.keyCode === 229 || isComposing) return;
-    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-      const k = e.key.toLowerCase();
-      if (k === 'w') {
-        e.preventDefault();
-        onproofstatus?.(index, 'issue', docId);
-        return;
-      }
-      if (k === 'a') {
-        e.preventDefault();
-        annoComposerOpen = true;
-        return;
-      }
-      if (!e.repeat && e.key === ']') {
-        e.preventDefault();
-        const tok = nextMissingControlToken(para?.content || '', displayTrans);
+  function rowShortcutContext(scope, el) {
+    return { scope, el, docId, rowIndex: index, field: scope === 'row' ? 'translation' : 'nameTr',
+      navigate: (direction) => onnavigate?.(index, direction) ?? false };
+  }
+
+  function transShortcutContext(el) {
+    return {
+      ...rowShortcutContext('row', el),
+      rowMatchedTerms: para?.readOnly ? [] : rowMatchedTerms,
+      insertRowTerm,
+      annotate: () => { annoComposerOpen = true; },
+      insertNextControl: () => {
+        const tok = nextMissingControlToken(para?.content || '', displayTrans, tokenProfile);
         if (tok) insertAtCursor(tok);
         else toast.info('当前行控制符已全部匹配');
-        return;
-      }
-      if (!e.repeat && k === 'b') {
-        e.preventDefault();
+      },
+      insertBreak: () => {
         if (breakHint) insertSuggestedBreak();
         else toast.info('当前行未超出字位上限');
-        return;
-      }
-      if (!e.repeat && k === 't') {
+      },
+      replaceTerms: () => { replaceRowTerms(el); closeSuggest(); },
+    };
+  }
+
+  function nameShortcutContext(el) {
+    return {
+      ...rowShortcutContext('name', el),
+      replaceTerms: para?.isName && !isReadonlyName ? () => replaceRowTerms(el) : undefined,
+    };
+  }
+
+  function dispatchScopedShortcut(e, getContext) {
+    const ctx = { ...currentCommandContext(), ...getContext(e.currentTarget) };
+    const cmd = appCommands.matchEvent(e, ctx);
+    if (!cmd) return false;
+    if (appCommands.execute(cmd.id, ctx).value !== false) e.preventDefault();
+    e.stopPropagation();
+    return true;
+  }
+
+  function navigateByKey(e) {
+    const scheme = prefs.keymap.navScheme;
+    const action = editorKeyAction(e, false, scheme);
+    const chord = eventToShortcut(e);
+    if (action) {
+      if (onnavigate?.(index, action === 'previous' ? -1 : 1)) e.preventDefault();
+      e.stopPropagation();
+    } else if (chord === 'shift+enter' || chord === normalizeShortcut(navigationShortcuts(scheme).newline)) {
+      e.stopPropagation();
+    }
+  }
+
+  function handleTransBeforeInput(e) {
+    if (!prefs.autoBrackets || para?.readOnly || isComposing || e.isComposing) return;
+    if (e.inputType !== 'insertText' || typeof e.data !== 'string' || e.data.length !== 1) return;
+    const el = e.currentTarget;
+    const edit = applyBracketKey(el.value, el.selectionStart, el.selectionEnd, e.data);
+    if (!edit) return;
+    e.preventDefault();
+    if (edit.value === el.value) el.setSelectionRange(edit.selStart, edit.selEnd);
+    else commitTranslation(el, edit.value, edit.selStart, edit.selEnd, true);
+    autoResize();
+    updateSuggest();
+  }
+
+  function handleTransKeydown(e) {
+    if (isComposing || e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; }
+    if (!eventToShortcut(e) || e.defaultPrevented || dispatchScopedShortcut(e, transShortcutContext)) return;
+    if (prefs.autoBrackets && !para?.readOnly && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const el = e.currentTarget;
+      const edit = applyBracketKey(el.value, el.selectionStart, el.selectionEnd, e.key);
+      if (edit) {
         e.preventDefault();
-        replaceRowTerms(transEl);
-        closeSuggest();
-        return;
-      }
-      if (!e.defaultPrevented && !e.repeat && !e.getModifierState?.('AltGraph') && k === 'k') {
-        if (workspace.kbOpen || workspace.kbCaptureOpen || workspace.paletteOpen || workspace.settingsOpen) return;
-        e.preventDefault();
-        const liveSel = typeof window !== 'undefined' ? window.getSelection?.()?.toString()?.trim() || '' : '';
-        void openKbCaptureFromRow({
-          doc: documentsStore.getById(docId),
-          rowIndex: index,
-          fieldOverride: 'translation',
-          selectedText: liveSel,
-        });
-        return;
-      }
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        if (onnavigate?.(index, e.key === 'ArrowUp' ? -1 : 1)) {
-          e.preventDefault();
-        }
+        if (edit.value === el.value) el.setSelectionRange(edit.selStart, edit.selEnd);
+        else commitTranslation(el, edit.value, edit.selStart, edit.selEnd, true);
+        autoResize();
+        updateSuggest();
         return;
       }
     }
@@ -356,42 +447,13 @@
         closeSuggest();
       }
     }
-    // Enter / Tab 直接在译文编辑行之间切换；Shift+Tab 返回上一行（Shift+Enter 保留行内换行）
-    const action = editorKeyAction(e, false);
-    if (!action) return;
-    if (onnavigate?.(index, action === 'previous' ? -1 : 1)) {
-      e.preventDefault();
-    }
+    navigateByKey(e);
   }
 
   function handleNameKeydown(e) {
-    if (e.isComposing || e.keyCode === 229 || isComposing) return;
-    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-      if (!e.repeat && e.key.toLowerCase() === 't' && para?.isName && !isReadonlyName) {
-        e.preventDefault();
-        replaceRowTerms(nameEl);
-        return;
-      }
-      if (!e.defaultPrevented && !e.repeat && !e.getModifierState?.('AltGraph') && e.key.toLowerCase() === 'k') {
-        if (workspace.kbOpen || workspace.kbCaptureOpen || workspace.paletteOpen || workspace.settingsOpen) return;
-        e.preventDefault();
-        void openKbCaptureFromRow({
-          doc: documentsStore.getById(docId),
-          rowIndex: index,
-          fieldOverride: 'nameTr',
-        });
-        return;
-      }
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        if (onnavigate?.(index, e.key === 'ArrowUp' ? -1 : 1)) e.preventDefault();
-        return;
-      }
-    }
-    const action = editorKeyAction(e, false);
-    if (!action) return;
-    if (onnavigate?.(index, action === 'previous' ? -1 : 1)) {
-      e.preventDefault();
-    }
+    if (isComposing) { e.stopPropagation(); return; }
+    if (!eventToShortcut(e) || e.defaultPrevented || dispatchScopedShortcut(e, nameShortcutContext)) return;
+    navigateByKey(e);
   }
 
   function copyOriginal() {
@@ -406,7 +468,8 @@
   function detectBreakToken() {
     const doc = docId ? documentsStore.getById(docId) : documentsStore.active;
     return detectSuggestedBreakToken(para, {
-      allowNewline: !!doc?.jsonMeta,
+      allowNewline: !!doc?.codecMeta,
+      tokenProfile,
       strictOfflineControls: para?.offlineKey !== undefined || !!doc?.offlineRule,
       docParas: doc?.paras,
     });
@@ -440,23 +503,23 @@
     closeSelectionAction();
     const canClear = para?.isName
       ? (!isReadonlyName && !!String(nameTr || '').trim() && nameTr !== para.name)
-      : !!displayTrans.trim();
+      : !para?.readOnly && !!displayTrans.trim();
     const items = [
       selWord
-        ? { id: 'lookupSel', label: `查词：「${selWord}」`, hint: 'Ctrl+D' }
-        : { id: 'openDict', label: '打开词典查词', hint: 'Ctrl+D' },
+        ? { id: 'lookupSel', label: `查词：「${selWord}」`, hint: shortcutLabel('dict.open') }
+        : { id: 'openDict', label: '打开词典查词', hint: shortcutLabel('dict.open') },
       { sep: true },
       { id: 'copyOrig', label: '复制原文到剪贴板' },
-      { id: 'copyOrigToTrans', label: '复制原文到译文', disabled: !!para?.isName },
+      { id: 'copyOrigToTrans', label: '复制原文到译文', disabled: !!(para?.isName || para?.readOnly) },
       { id: 'viewRaw', label: '查看本行原始句子', hint: '工作区' },
       { sep: true },
-      ...(IS_NO_MT ? [] : [{ id: 'mtRow', label: '机翻本行', hint: 'Ctrl+Enter', disabled: !!para?.isName }]),
+      ...(IS_NO_MT ? [] : [{ id: 'mtRow', label: '机翻本行', hint: shortcutLabel('mt.currentRow'), disabled: !!(para?.isName || para?.readOnly) }]),
       { id: 'clearRow', label: para?.isName ? '重置本行译名' : '清空本行译文', disabled: !canClear, danger: true },
       { sep: true },
       { id: 'approve', label: st.key === 'approved' ? '取消已定稿标记' : '标记为已定稿' },
-      { id: 'issue', label: st.key === 'issue' ? '取消有问题标记' : '标记为有问题', hint: 'Alt+W' },
-      { id: 'annotate', label: '添加校对批注', hint: 'Alt+A' },
-      { id: 'captureKb', label: '收入校对译注库', hint: 'Alt+K' },
+      { id: 'issue', label: st.key === 'issue' ? '取消有问题标记' : '标记为有问题', hint: shortcutLabel('proof.toggleIssue') },
+      { id: 'annotate', label: '添加校对批注', hint: shortcutLabel('row.annotate') },
+      { id: 'captureKb', label: '收入校对译注库', hint: shortcutLabel(para?.isName ? 'name.kbCapture' : 'row.kbCapture') },
     ];
     openContextMenu({
       x,
@@ -497,7 +560,7 @@
     if (q.kind === 'token') return `缺失占位符：${q.value}`;
     if (q.kind === 'punct') return q.unbalanced ? '引号「」未成对' : `半角标点：${q.ch} → ${q.suggest}`;
     if (q.kind === 'kinjiru') return `避头尾异常：${q.ch}`;
-    if (q.kind === 'control') return q.fullwidth ? `控制符疑误敲全角：${q.ch}` : `控制符缺失：${q.ch}`;
+    if (q.kind === 'control') return q.unbalanced ? `控制符未配对：${q.ch}` : q.fullwidth ? `控制符疑误敲全角：${q.ch}` : `控制符缺失：${q.ch}`;
     if (q.kind === 'kana') return `疑似遗留平假名：${q.value}`;
     return '待核查项';
   }
@@ -510,6 +573,80 @@
     onfocusrow?.(index);
   }
 
+  function origLookupActions(node) {
+    const isButton = (event) => event.target?.closest?.('.ctrl-chip, .term-hit');
+    const captureSelection = (event) => {
+      if (event.button !== 0 || isButton(event)) return;
+      if (event.detail <= 1) hadSelectionBeforeOrigClick = !!window.getSelection()?.toString().trim();
+      // Keep the existing selection and suppress the browser's double-click selection.
+      if (event.altKey || (event.detail === 2 && !hadSelectionBeforeOrigClick)) event.preventDefault();
+    };
+    const lookup = (event) => {
+      if (event.type === 'click' ? !event.altKey : event.altKey) return;
+      if (isButton(event) || hadSelectionBeforeOrigClick || window.getSelection()?.toString().trim()) return;
+      const { clientX: x, clientY: y } = event;
+      const doc = node.ownerDocument;
+      const point = doc.caretPositionFromPoint?.(x, y);
+      const caret = point ? null : doc.caretRangeFromPoint?.(x, y);
+      const container = point?.offsetNode ?? caret?.startContainer;
+      const offset = point?.offset ?? caret?.startOffset;
+      if (!container || !node.contains(container)) return;
+
+      const range = doc.createRange();
+      let hitOffset = offset;
+      if (container.nodeType === Node.TEXT_NODE) {
+        // A caret can land after the glyph under the pointer, including at a word boundary.
+        for (const i of [offset, offset - 1]) {
+          if (i < 0 || i >= container.length) continue;
+          range.setStart(container, i);
+          range.setEnd(container, i + 1);
+          if ([...range.getClientRects()].some((rect) =>
+            x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom)) {
+            hitOffset = i;
+            break;
+          }
+        }
+      }
+      // 提取纯日文文本并跳过 .ctrl-chip，避免控制符内容干扰分词与查词
+      let cleanText = '';
+      let cleanOffset = -1;
+      const walk = (cur) => {
+        if (!cur) return;
+        if (cur.nodeType === Node.ELEMENT_NODE && cur.classList?.contains('ctrl-chip')) {
+          cleanText += ' ';
+          return;
+        }
+        if (cur.nodeType === Node.TEXT_NODE) {
+          if (cur === container) cleanOffset = cleanText.length + hitOffset;
+          cleanText += cur.nodeValue || '';
+          return;
+        }
+        const children = cur.childNodes;
+        for (let i = 0; i < children.length; i++) {
+          if (cur === container && i === hitOffset && cleanOffset < 0) cleanOffset = cleanText.length;
+          walk(children[i]);
+        }
+        if (cur === container && hitOffset >= children.length && cleanOffset < 0) cleanOffset = cleanText.length;
+      };
+      walk(node);
+      if (cleanOffset < 0) return;
+      const word = extractWordAtOffset(cleanText, cleanOffset);
+      if (word) void lookupByPreference(word, x, y, 'selection');
+    };
+    node.addEventListener('mousedown', captureSelection);
+    node.addEventListener('mouseup', handleOrigMouseUp);
+    node.addEventListener('click', lookup);
+    node.addEventListener('dblclick', lookup);
+    return {
+      destroy() {
+        node.removeEventListener('mousedown', captureSelection);
+        node.removeEventListener('mouseup', handleOrigMouseUp);
+        node.removeEventListener('click', lookup);
+        node.removeEventListener('dblclick', lookup);
+      },
+    };
+  }
+
   function cardActions(node) {
     const onMouseDown = (e) => {
       if (e.button === 2) {
@@ -518,6 +655,7 @@
           || (dictState.selActionOpen ? dictState.selActionWord : '');
         return;
       }
+      if (e.target?.closest?.('.row-pin')) return;
       if (e.target?.closest?.('.orig-content') && !e.target?.closest?.('button')) return;
       onfocusrow?.(index);
     };
@@ -548,6 +686,11 @@
     <i class="spine-orig"></i>
     <i class="spine-state"></i>
   </div>
+
+  <button type="button" class="row-pin" aria-pressed={pinned} aria-label="行书签" title={shortcutHint('edit.togglePin', '行书签')}
+    onclick={(event) => { event.stopPropagation(); ontogglepin?.(index); }}>
+    <Icon name="pin" size={13} />
+  </button>
 
   <div class="body">
     {#if prevContext}
@@ -639,6 +782,7 @@
           oninput={(e) => {
             if (!isReadonlyName) onnameinput?.(index, e.currentTarget.value);
           }}
+          use:registerShortcutContext={nameShortcutContext}
           onkeydown={handleNameKeydown}
         />
       </div>
@@ -646,11 +790,11 @@
       <div class="cols">
         <div class="orig-row">
           {#if para?.name}
-            <span class="speaker-orig" title={para.name}>{para.name}</span>
+            <span class="speaker-orig" title={para.name}>{speakerAlias || para.name}</span>
           {:else if reserveSpeakerCol}
             <span class="speaker-spacer" aria-hidden="true"></span>
           {/if}
-          <div bind:this={origEl} class="orig-content" lang="ja" onmouseup={handleOrigMouseUp}>
+          <div bind:this={origEl} class="orig-content" lang="ja" use:origLookupActions>
             {#each origSegments as seg, sIdx (sIdx)}
               {#if seg.type === 'token'}
                 <button
@@ -675,7 +819,7 @@
                   class="term-hit"
                   class:tone-1={seg.tone === 1}
                   class:tone-2={seg.tone === 2}
-                  title="术语：{seg.text} → {seg.dst}（点击插入译文）"
+                  title={termTitle(seg)}
                   onmousedown={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -703,9 +847,9 @@
             {#if isReadonlyName}
               <span
                 class="speaker-orig speaker-readonly"
-                title="说话人名（此离线档案未配置译名写回位置，仅只读展示）"
+                title={para.name}
               >
-                {nameTr || para.name}
+                {speakerAlias || nameTr || para.name}
               </span>
             {:else}
               <input
@@ -720,6 +864,7 @@
                 onfocus={() => onfocusrow?.(index)}
                 onblur={() => onblurrow?.(index)}
                 oninput={(e) => onnameinput?.(index, e.currentTarget.value)}
+                use:registerShortcutContext={nameShortcutContext}
                 onkeydown={handleNameKeydown}
               />
             {/if}
@@ -727,8 +872,8 @@
             <span class="speaker-spacer" aria-hidden="true"></span>
           {/if}
 
-          <div class="trans-box" class:has-brackets={!!para?.brackets}>
-            {#if para?.brackets}
+          <div class="trans-box" class:has-brackets={showLockedBrackets}>
+            {#if showLockedBrackets}
               <span class="bkt" aria-hidden="true">「</span>
             {/if}
             <textarea
@@ -737,12 +882,15 @@
               rows="1"
               wrap="soft"
               value={displayTrans}
-              placeholder="在此输入译文…"
+              readonly={!!para?.readOnly}
+              placeholder={para?.readOnly ? '此 Ren’Py 翻译块为只读' : '在此输入译文…'}
+              title={para?.readOnly ? '此 Ren’Py 翻译块为只读' : undefined}
               aria-label="第 {index + 1} 行译文"
               autocomplete="off"
               spellcheck="false"
-              onfocus={() => onfocusrow?.(index)}
-              onblur={() => {
+              onfocus={focusTranslation}
+              onblur={(e) => {
+                clearBracketSeed(e.currentTarget);
                 onblurrow?.(index);
                 closeSuggest();
                 if (transEl) {
@@ -758,18 +906,24 @@
                 isComposing = true;
                 closeSuggest();
               }}
-              oncompositionend={() => {
+              oncompositionend={(e) => {
                 isComposing = false;
+                const el = e.currentTarget;
+                if (bracketSeed) commitTranslation(el, el.value, el.selectionStart, el.selectionEnd);
                 updateSuggest();
               }}
+              onbeforeinput={handleTransBeforeInput}
               oninput={(e) => {
-                ontransinput?.(index, e.currentTarget.value);
+                const el = e.currentTarget;
+                if (bracketSeed && (isComposing || e.isComposing)) return;
+                commitTranslation(el, el.value, el.selectionStart, el.selectionEnd);
                 autoResize();
                 updateSuggest();
               }}
+              use:registerShortcutContext={transShortcutContext}
               onkeydown={handleTransKeydown}
             ></textarea>
-            {#if para?.brackets}
+            {#if showLockedBrackets}
               <span class="bkt bkt-close" aria-hidden="true">」</span>
             {/if}
 
@@ -877,7 +1031,7 @@
             <button
               type="button"
               class="mini-btn"
-              title="添加批注 (Alt+A)"
+              title={shortcutHint('row.annotate', '添加批注')}
               onclick={() => (annoComposerOpen = !annoComposerOpen)}
             >
               <Icon name="message-square" size={13} />
@@ -889,6 +1043,7 @@
     {/if}
 
     <RowAnnotations
+      {docId}
       rowIndex={index}
       {annotations}
       composerOpen={annoComposerOpen}
@@ -936,7 +1091,30 @@
 </article>
 
 <style>
+  .row-pin {
+    position: absolute;
+    inset-inline-start: -12px;
+    top: 4px;
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: var(--surface-base);
+    color: var(--ink-mid);
+    cursor: pointer;
+    opacity: 0;
+  }
+  .row-card:hover .row-pin, .row-pin:focus-visible, .row-pin[aria-pressed='true'] { opacity: 1; }
+  .row-pin[aria-pressed='true'] { color: var(--accent); }
+  @media (hover: none) {
+    .row-card.active .row-pin { opacity: 1; }
+  }
+
   .row-card {
+    position: relative;
     width: 100%;
     max-width: 1040px;
     margin: 0 auto var(--row-gap);

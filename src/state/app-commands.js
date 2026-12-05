@@ -1,8 +1,11 @@
 // src/state/app-commands.js — 应用级全局命令注册表（顶栏、快捷键、命令面板唯一事实源）
 
 import { createCommandRegistry } from './commands.js';
+import { IS_NO_MT } from '../core/workspace-modes.js';
 import {
   workspace,
+  openDeliveryChecklist,
+  switchWorkspaceMode,
   toggleProjectDrawer,
   toggleInspector,
   toggleWorkbench,
@@ -27,6 +30,9 @@ import {
   setProofEnabled,
   approveAndContinue,
   toggleRowIssue,
+  toggleRowPin,
+  jumpNextPin,
+  loadProjectKanaWhitelist,
   exportProofReport,
   scheduleProofSave,
   notifyProofChanged,
@@ -48,9 +54,47 @@ import {
 import { toast } from './toast.svelte.js';
 import { openKbCaptureFromRow, openKbManager } from './proof-kb.svelte.js';
 
-export const IS_NO_MT = typeof __GALWEAVE_NO_MT__ !== 'undefined' && __GALWEAVE_NO_MT__;
+export { IS_NO_MT };
 
-export const appCommands = createCommandRegistry({ noMt: IS_NO_MT });
+export const appCommands = createCommandRegistry({
+  noMt: IS_NO_MT,
+  getKeymap: () => settingsStore.current.keymap,
+  getCommittedKeymap: () => settingsStore.savedKeymap,
+});
+
+export const COMMAND_SCOPE_LABELS = { global: '全局', row: '译文', name: '译名', annotation: '批注' };
+export const TM_SHORTCUT_COMMANDS = ['tm.applyFirst', 'tm.applySecond', 'tm.applyThird'];
+export const ROW_TERM_COMMANDS = ['row.insertTerm1', 'row.insertTerm2', 'row.insertTerm3'];
+
+export const shortcutLabel = (id) => appCommands.shortcutLabel(id);
+export function shortcutHint(id, text = '') {
+  const label = shortcutLabel(id);
+  return label ? `${text} (${label})` : text;
+}
+
+const editorContexts = new WeakMap();
+
+export function registerShortcutContext(el, getContext) {
+  editorContexts.set(el, getContext);
+  return { destroy: () => editorContexts.delete(el) };
+}
+
+export function focusedShortcutContext(el) {
+  const ctx = el?.isConnected ? editorContexts.get(el)?.(el) : null;
+  return ctx?.docId === documentsStore.activeId ? ctx : null;
+}
+
+function captureEditorLine({ docId, rowIndex, field, el }) {
+  const selectedText = field === 'translation'
+    ? el?.value.slice(el.selectionStart, el.selectionEnd).trim()
+    : '';
+  return openKbCaptureFromRow({
+    doc: documentsStore.getById(docId),
+    rowIndex,
+    fieldOverride: field,
+    selectedText: selectedText || (field === 'translation' ? globalThis.getSelection?.()?.toString().trim() : ''),
+  });
+}
 
 const THEME_ORDER = ['dark', 'light', 'bw'];
 const THEME_NAMES = { dark: '夜读', light: '昼笺', bw: '墨影' };
@@ -87,6 +131,18 @@ function jumpUntranslated(direction = 1) {
 }
 
 appCommands.registerMany([
+  {
+    id: 'mode.translate', title: '切换到翻译工作模式', group: '工作模式', shortcut: 'Ctrl+1',
+    keywords: ['translate', 'workspace'], run: () => switchWorkspaceMode('translate'),
+  },
+  {
+    id: 'mode.review', title: '切换到校对工作模式', group: '工作模式', shortcut: 'Ctrl+2',
+    keywords: ['review', 'workspace'], run: () => switchWorkspaceMode('review'),
+  },
+  {
+    id: 'mode.deliver', title: '切换到交付工作模式', group: '工作模式', shortcut: 'Ctrl+3',
+    keywords: ['deliver', 'workspace'], run: () => switchWorkspaceMode('deliver'),
+  },
   // ── 文件与项目 ──
   {
     id: 'file.open',
@@ -103,7 +159,7 @@ appCommands.registerMany([
     keywords: ['folder', 'dir', '目录'],
     run: async () => {
       workspace.projectDrawerOpen = true;
-      await pickProjectFolder();
+      if (await pickProjectFolder()) await loadProjectKanaWhitelist();
     },
   },
   {
@@ -116,6 +172,14 @@ appCommands.registerMany([
     run: () => saveActiveDocument(),
   },
   {
+    id: 'project.deliveryChecklist',
+    modes: ['deliver'],
+    title: '打开项目交付清单',
+    group: '文件',
+    keywords: ['delivery', 'checklist', '交付', '项目'],
+    run: openDeliveryChecklist,
+  },
+  {
     id: 'file.saveAll',
     title: '保存全部已打开文档',
     group: '文件',
@@ -125,6 +189,7 @@ appCommands.registerMany([
   },
   {
     id: 'file.export',
+    modes: ['deliver'],
     title: '导出译文副本（原格式 / 双语 / 纯译文 / CSV / Markdown）',
     group: '文件',
     keywords: ['export', 'csv', 'markdown', 'obsidian'],
@@ -199,6 +264,7 @@ appCommands.registerMany([
   },
   {
     id: 'nav.nextUntranslated',
+    modes: ['translate'],
     title: '跳到下一未翻译行',
     group: '导航',
     shortcut: 'F2',
@@ -238,6 +304,7 @@ appCommands.registerMany([
   },
   {
     id: 'nav.crossSearch',
+    modes: ['translate', 'review'],
     title: '跨文件搜索与译法查重',
     group: '搜索',
     shortcut: 'Ctrl+Shift+F',
@@ -246,6 +313,7 @@ appCommands.registerMany([
   },
   {
     id: 'nav.inconsistency',
+    modes: ['review'],
     title: '译法不一致查重',
     group: '搜索',
     keywords: ['dup', 'consistency', '不一致'],
@@ -256,6 +324,7 @@ appCommands.registerMany([
   },
   {
     id: 'workbench.rawSource',
+    modes: ['deliver'],
     title: '查看原始文本 / 未规则化句子',
     group: '工作台',
     keywords: ['raw', 'source', 'unmatched', '原始', '未规则化', '原句'],
@@ -279,6 +348,7 @@ appCommands.registerMany([
   },
   {
     id: 'mt.batch',
+    modes: ['translate'],
     title: '批量翻译未翻译行',
     group: '机翻',
     noMtHidden: true,
@@ -307,7 +377,8 @@ appCommands.registerMany([
   // ── 校对、术语与词典 ──
   {
     id: 'proof.toggle',
-    title: '开启 / 关闭校对模式',
+    modes: ['review'],
+    title: '开启 / 关闭当前文档校对',
     group: '校对',
     keywords: ['proof', 'review'],
     when: (ctx) => !!ctx.hasDoc,
@@ -320,11 +391,12 @@ appCommands.registerMany([
         workspace.inspectorOpen = true;
         workspace.inspectorTab = 'proof';
       }
-      toast.info(next ? '已开启校对模式' : '已关闭校对模式');
+      toast.info(next ? '已开启当前文档校对' : '已关闭当前文档校对');
     },
   },
   {
     id: 'proof.approveNext',
+    modes: ['review'],
     title: '通过当前行并跳至下一条校对队列',
     group: '校对',
     shortcut: 'Alt+Enter',
@@ -332,7 +404,23 @@ appCommands.registerMany([
     run: () => approveAndContinue(),
   },
   {
+    id: 'edit.togglePin',
+    title: '切换当前行书签',
+    group: '编辑',
+    shortcut: 'Ctrl+Shift+B',
+    when: (ctx) => !!ctx.hasDoc,
+    run: () => toggleRowPin(documentsStore.activeRowIndex),
+  },
+  {
+    id: 'nav.nextPin',
+    title: '跳到下一个行书签',
+    group: '导航',
+    when: (ctx) => !!ctx.hasDoc,
+    run: () => jumpNextPin(),
+  },
+  {
     id: 'proof.toggleIssue',
+    modes: ['review'],
     title: '标记 / 取消当前行为有问题',
     group: '校对',
     shortcut: 'Alt+W',
@@ -344,7 +432,84 @@ appCommands.registerMany([
     },
   },
   {
+    id: 'row.insertNextControl', title: '插入下一个缺失控制符', group: '行内编辑', scope: 'row', shortcut: 'Alt+]',
+    when: (ctx) => !!ctx.insertNextControl,
+    run: (ctx) => ctx.insertNextControl(),
+  },
+  {
+    id: 'row.insertBreak', title: '插入建议断行', group: '行内编辑', scope: 'row', shortcut: 'Alt+B',
+    when: (ctx) => !!ctx.insertBreak,
+    run: (ctx) => ctx.insertBreak(),
+  },
+  {
+    id: 'row.insertTerm1', title: '插入当前行第 1 个术语', group: '行内编辑', scope: 'row', shortcut: 'Alt+1',
+    when: (ctx) => !!ctx.rowMatchedTerms?.[0],
+    run: (ctx) => ctx.insertRowTerm(0),
+  },
+  {
+    id: 'row.insertTerm2', title: '插入当前行第 2 个术语', group: '行内编辑', scope: 'row', shortcut: 'Alt+2',
+    when: (ctx) => !!ctx.rowMatchedTerms?.[1],
+    run: (ctx) => ctx.insertRowTerm(1),
+  },
+  {
+    id: 'row.insertTerm3', title: '插入当前行第 3 个术语', group: '行内编辑', scope: 'row', shortcut: 'Alt+3',
+    when: (ctx) => !!ctx.rowMatchedTerms?.[2],
+    run: (ctx) => ctx.insertRowTerm(2),
+  },
+  {
+    id: 'row.replaceTerms', title: '替换当前行术语', group: '行内编辑', scope: 'row', shortcut: 'Alt+T',
+    when: (ctx) => !!ctx.replaceTerms,
+    run: (ctx) => ctx.replaceTerms(),
+  },
+  {
+    id: 'row.annotate', title: '添加行内批注', group: '校对', scope: 'row', shortcut: 'Alt+A', repeatable: true,
+    when: (ctx) => !!ctx.annotate,
+    run: (ctx) => ctx.annotate(),
+  },
+  {
+    id: 'row.kbCapture', title: '将译文收入译注库', group: '校对', scope: 'row', shortcut: 'Alt+K',
+    when: (ctx) => !!ctx.el,
+    run: captureEditorLine,
+  },
+  {
+    id: 'row.navUp', title: '从译文跳到上一行', group: '导航', scope: 'row', shortcut: 'Alt+ArrowUp', repeatable: true,
+    when: (ctx) => !!ctx.navigate,
+    run: (ctx) => ctx.navigate(-1),
+  },
+  {
+    id: 'row.navDown', title: '从译文跳到下一行', group: '导航', scope: 'row', shortcut: 'Alt+ArrowDown', repeatable: true,
+    when: (ctx) => !!ctx.navigate,
+    run: (ctx) => ctx.navigate(1),
+  },
+  {
+    id: 'name.replaceTerms', title: '替换当前译名术语', group: '行内编辑', scope: 'name', shortcut: 'Alt+T',
+    when: (ctx) => !!ctx.replaceTerms,
+    run: (ctx) => ctx.replaceTerms(),
+  },
+  {
+    id: 'name.kbCapture', title: '将译名收入译注库', group: '校对', scope: 'name', shortcut: 'Alt+K',
+    when: (ctx) => !!ctx.el,
+    run: captureEditorLine,
+  },
+  {
+    id: 'name.navUp', title: '从译名跳到上一行', group: '导航', scope: 'name', shortcut: 'Alt+ArrowUp', repeatable: true,
+    when: (ctx) => !!ctx.navigate,
+    run: (ctx) => ctx.navigate(-1),
+  },
+  {
+    id: 'name.navDown', title: '从译名跳到下一行', group: '导航', scope: 'name', shortcut: 'Alt+ArrowDown', repeatable: true,
+    when: (ctx) => !!ctx.navigate,
+    run: (ctx) => ctx.navigate(1),
+  },
+  {
+    id: 'annotation.submit', title: '提交当前批注', group: '校对', scope: 'annotation', shortcut: 'Ctrl+Enter',
+    repeatable: true,
+    when: (ctx) => !!ctx.el?.form,
+    run: (ctx) => { if (!ctx.repeat) ctx.el.form.requestSubmit(); },
+  },
+  {
     id: 'proof.exportReport',
+    modes: ['review', 'deliver'],
     title: '导出当前脚本校对意见报告 (Markdown / Obsidian)',
     group: '校对',
     keywords: ['obsidian', 'report', '校对报告'],
@@ -353,6 +518,7 @@ appCommands.registerMany([
   },
   {
     id: 'dict.open',
+    modes: ['translate'],
     title: '查词（优先划词即查浮卡 / 否则打开词典面板）',
     group: '词典',
     shortcut: 'Ctrl+D',
@@ -391,6 +557,7 @@ appCommands.registerMany([
   },
   {
     id: 'glossary.open',
+    modes: ['translate'],
     title: '打开术语、人名与人设面板',
     group: '术语',
     run: () => {
@@ -422,6 +589,21 @@ appCommands.registerMany([
       const added = await harvestTmFromDoc();
       toast.success(added > 0 ? `已收割 ${added} 条翻译记忆` : '翻译记忆已是最新');
     },
+  },
+  {
+    id: 'tm.applyFirst', title: '套用第 1 条翻译记忆候选', group: '翻译记忆', shortcut: 'Alt+1',
+    when: (ctx) => !!ctx.tmSuggestions?.[0],
+    run: (ctx) => ctx.applyTmSuggestion(ctx.tmSuggestions[0].entry),
+  },
+  {
+    id: 'tm.applySecond', title: '套用第 2 条翻译记忆候选', group: '翻译记忆', shortcut: 'Alt+2',
+    when: (ctx) => !!ctx.tmSuggestions?.[1],
+    run: (ctx) => ctx.applyTmSuggestion(ctx.tmSuggestions[1].entry),
+  },
+  {
+    id: 'tm.applyThird', title: '套用第 3 条翻译记忆候选', group: '翻译记忆', shortcut: 'Alt+3',
+    when: (ctx) => !!ctx.tmSuggestions?.[2],
+    run: (ctx) => ctx.applyTmSuggestion(ctx.tmSuggestions[2].entry),
   },
   {
     id: 'text.normalize',

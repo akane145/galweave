@@ -78,7 +78,7 @@ export function exportFormat(document,edits,options = {}){
    if(value===undefined||!r.target.spans[field]||value===r.target.values[field])continue;
    if(typeof value!=='string')throw new Error('译文必须是文本');
    if(field==='text'&&!options?.allowControlChanges){
-    const protectedTokens = text => tokenizeInline(text).filter(t => t.protected).map(t => t.value);
+    const protectedTokens = text => tokenizeInline(text, options.tokenProfile ?? edit.tokenProfile).filter(t => t.protected).map(t => t.value);
     const baseline = isBlankOfflineTargetText(r.target.values.text, r.source.values.text)
      ? r.source.values.text
      : r.target.values.text;
@@ -487,7 +487,7 @@ export function chooseFormatAny(text,rules){
  * 支持：单条 v1/v2 规则对象、规则数组、`{ offlineFormats: [...] }` / `{ rules: [...] }` / `{ rule: {...} }`。
  * v1 自动无损迁移为 v2；单条模式校验失败直接抛出原因，多条模式收集 skipped 并在全部无效时抛错。
  */
-export function parseImportedFormatRules(rawText){
+export function parseImportedFormatRules(rawText,{allowEmpty=false}={}){
  if(typeof rawText!=='string'||!rawText.trim()) throw new Error('导入文件为空');
  let data;
  try{
@@ -498,7 +498,11 @@ export function parseImportedFormatRules(rawText){
  }catch(e){
   throw new Error('规则文件不是合法的 JSON：'+(e?.message||e));
  }
- const candidates=Array.isArray(data)
+ const isPack=data?.kind==='galweave-format-pack';
+ if(isPack&&(data.version!==1||!Array.isArray(data.rules))) throw new Error('不支持的格式规则包');
+ const candidates=isPack
+  ? data.rules
+  : Array.isArray(data)
   ? data
   : Array.isArray(data?.offlineFormats)
    ? data.offlineFormats
@@ -509,7 +513,7 @@ export function parseImportedFormatRules(rawText){
      : data&&typeof data==='object'
       ? [data]
       : null;
- if(!candidates||!candidates.length) throw new Error('未在文件中找到离线格式规则');
+ if(!candidates||(!candidates.length&&!allowEmpty)) throw new Error('未在文件中找到离线格式规则');
  const isSingleBatch=candidates.length===1;
  const rules=[];
  const skipped=[];
@@ -523,6 +527,54 @@ export function parseImportedFormatRules(rawText){
    skipped.push({index:i,name:String(candidates[i]?.name||''),error:msg});
   }
  }
- if(!rules.length) throw new Error(skipped[0]?.error||'没有可导入的有效规则');
- return {rules,skipped};
+ if(!rules.length&&candidates.length) throw new Error(skipped[0]?.error||'没有可导入的有效规则');
+ return {rules,skipped,...(isPack?{meta:data.meta,...(data.samples===undefined?{}:{samples:data.samples})}:{})};
+}
+
+export function serializeFormatPack(rules, { meta = {}, samples } = {}){
+ if(!rules.length) throw new Error('请至少选择一条规则');
+ const { name = '', author = '', tool = '', notes = '' } = meta;
+ return JSON.stringify({
+  kind:'galweave-format-pack',version:1,meta:{name,author,tool,notes},
+  rules:rules.map(normalizeFormat),...(samples===undefined?{}:{samples}),
+ },null,2);
+}
+
+function comparableRule(rule){
+ return rule.version===1?migrateV1ToV2(rule):rule;
+}
+
+export function sameOfflineRule(left,right){
+ const a=comparableRule(left),b=comparableRule(right);
+ return a.pairing===b.pairing&&!!a.allowSourceNameWriteback===!!b.allowSourceNameWriteback
+  &&new Set(a.ignore).size===new Set(b.ignore).size&&a.ignore.every(prefix=>b.ignore.includes(prefix))
+  &&a.sourcePatterns.length===b.sourcePatterns.length&&a.sourcePatterns.every((source,index)=>{
+   const other=b.sourcePatterns[index];
+   const target=a.targetPatterns.find(pattern=>pattern.id===source.target);
+   const otherTarget=b.targetPatterns.find(pattern=>pattern.id===other.target);
+   return source.kind===other.kind&&sameFragments(source.fragments,other.fragments)
+    &&sameFragments(target.fragments,otherTarget.fragments);
+  })
+  &&a.targetPatterns.length===b.targetPatterns.length&&a.targetPatterns.every(target=>
+   b.targetPatterns.some(other=>sameFragments(target.fragments,other.fragments)));
+}
+
+export function mergeImportedFormatRules(existing, imported){
+ const rules=[...existing];
+ const names=new Set(rules.map(rule=>rule.name));
+ let duplicateCount=0;
+ for(const rule of imported){
+  if(rules.some(current=>sameOfflineRule(current,rule))){
+   duplicateCount++;
+   continue;
+  }
+  let name=rule.name;
+  for(let i=2;names.has(name);i++){
+   const suffix=` (${i})`;
+   name=rule.name.slice(0,100-suffix.length)+suffix;
+  }
+  names.add(name);
+  rules.push({...rule,name});
+ }
+ return {rules,duplicateCount,addedCount:rules.length-existing.length};
 }

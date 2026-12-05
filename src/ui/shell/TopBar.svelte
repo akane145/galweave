@@ -1,6 +1,8 @@
 <script>
   import Icon from '../primitives/Icon.svelte';
   import Button from '../primitives/Button.svelte';
+  import Segmented from '../primitives/Segmented.svelte';
+  import { WORKSPACE_MODES } from '../../core/workspace-modes.js';
   import { documentsStore } from '../../state/documents.svelte.js';
   import {
     workspace,
@@ -8,8 +10,8 @@
     toggleInspector,
     toggleEditorLayout,
   } from '../../state/workspace.svelte.js';
-  import { appCommands, currentCommandContext, IS_NO_MT } from '../../state/app-commands.js';
-  import { mtState, getMtTaskView } from '../../state/mt.svelte.js';
+  import { appCommands, currentCommandContext, IS_NO_MT, shortcutHint, shortcutLabel } from '../../state/app-commands.js';
+  import { mtState, getMtTaskView, jumpToActiveBatchDoc } from '../../state/mt.svelte.js';
   import { mergeRecordPackDocIntoTarget } from '../../services/document-service.js';
   import { openKbManager } from '../../state/proof-kb.svelte.js';
 
@@ -29,7 +31,12 @@
     return !!doc?.proofEnabled;
   });
   const ctx = $derived(currentCommandContext());
+  const modeOptions = $derived(Object.entries(WORKSPACE_MODES).map(([id, { label }]) => {
+    const hint = shortcutLabel(`mode.${id}`);
+    return { id, label, title: hint ? `${label} (${hint})` : label };
+  }));
   const mtTaskView = $derived(!IS_NO_MT && mtState.batchRunning ? getMtTaskView() : null);
+  const backgroundMt = $derived(!!mtTaskView && mtState.batchDocId !== documentsStore.activeId);
   const canMergeRecordPack = $derived.by(() => {
     void documentsStore.listVersion;
     return !!doc?.recordKey && documentsStore.list.some((d) => d && !d.recordKey && d.id !== doc.id);
@@ -46,7 +53,7 @@
         active={workspace.projectDrawerOpen}
         ariaLabel="展开或收起项目抽屉"
         ariaPressed={workspace.projectDrawerOpen}
-        title="项目抽屉 (Ctrl+B)"
+        title={shortcutHint('view.projectDrawer', '项目抽屉')}
         onclick={toggleProjectDrawer}
       >
         <Icon name="panel-left" size={17} />
@@ -59,7 +66,7 @@
         <button
           type="button"
           class="doc-pill"
-          title="查看已打开文档与项目目录 (Ctrl+B)"
+          title={shortcutHint('view.projectDrawer', '查看已打开文档与项目目录')}
           onclick={toggleProjectDrawer}
         >
           <span class="doc-name">{doc.name}</span>
@@ -82,7 +89,7 @@
           variant="ghost"
           size="sm"
           disabled={!docDirty && !doc.recordKey}
-          title={doc.recordKey ? '导出记录包 (Ctrl+S)' : '保存原文件 (Ctrl+S)'}
+          title={shortcutHint('file.save', doc.recordKey ? '导出记录包' : '保存原文件')}
           onclick={() => appCommands.execute('file.save', ctx)}
         >
           <Icon name="save" size={15} />
@@ -114,7 +121,7 @@
           iconOnly
           disabled={!documentsStore.canUndo}
           ariaLabel="撤销"
-          title="撤销 (Ctrl+Z)"
+          title={shortcutHint('edit.undo', '撤销')}
           onclick={() => appCommands.execute('edit.undo', ctx)}
         >
           <Icon name="undo" size={15} />
@@ -125,7 +132,7 @@
           iconOnly
           disabled={!documentsStore.canRedo}
           ariaLabel="重做"
-          title="重做 (Ctrl+Y)"
+          title={shortcutHint('edit.redo', '重做')}
           onclick={() => appCommands.execute('edit.redo', ctx)}
         >
           <Icon name="redo" size={15} />
@@ -134,20 +141,34 @@
     {/if}
   </div>
 
+  <Segmented
+    options={modeOptions}
+    value={workspace.mode}
+    ariaLabel="工作模式"
+    onchange={(id) => appCommands.execute(`mode.${id}`, ctx)}
+  />
+
   <div class="right">
     {#if doc}
       <Button
         variant="ghost"
         size="sm"
         active={workspace.findBarOpen}
-        title="本文件查找 (Ctrl+F)"
+        title={shortcutHint('nav.find', '本文件查找')}
         onclick={() => appCommands.execute('nav.find', ctx)}
       >
         <Icon name="search" size={15} />
         <span class="hide-narrow">查找</span>
       </Button>
 
-      {#if !IS_NO_MT}
+      {#if !IS_NO_MT && backgroundMt}
+        <Button variant="primary" size="sm" title={`切回 ${mtState.batchDocName} 并查看机翻任务`} onclick={jumpToActiveBatchDoc}>
+          <Icon name="sparkles" size={15} />
+          <span>后台机翻 ·</span>
+          <span class="doc-name mt-doc-name">{mtState.batchDocName}</span>
+          <span class="tabular">{mtTaskView.progressText || '准备中'}</span>
+        </Button>
+      {:else if !IS_NO_MT}
         <Button
           variant={mtState.batchRunning ? 'primary' : 'secondary'}
           size="sm"
@@ -166,11 +187,11 @@
         size="sm"
         active={docProofEnabled}
         ariaPressed={docProofEnabled}
-        title="开启/关闭校对模式"
+        title="开启或关闭当前文档校对"
         onclick={() => appCommands.execute('proof.toggle', ctx)}
       >
         <Icon name="check-circle" size={15} />
-        <span>校对</span>
+        <span class="hide-narrow">文档校对</span>
       </Button>
 
       <Button
@@ -194,7 +215,7 @@
       iconOnly
       active={workspace.kbOpen}
       ariaLabel="打开校对译注库"
-      title="校对译注库（Alt+K 收入当前行）"
+      title={shortcutHint('row.kbCapture', '校对译注库 · 收入当前译文')}
       onclick={() => openKbManager()}
     >
       <Icon name="bookmark" size={16} />
@@ -203,7 +224,7 @@
     <Button
       variant="ghost"
       size="sm"
-      title="命令面板 (Ctrl+K)"
+      title={shortcutHint('app.commandPalette', '命令面板')}
       onclick={() => (workspace.paletteOpen = true)}
     >
       <Icon name="command" size={15} />
@@ -217,7 +238,7 @@
       active={workspace.inspectorOpen}
       ariaLabel="展开或收起语境助手"
       ariaPressed={workspace.inspectorOpen}
-      title="语境助手 (Ctrl+\)"
+      title={shortcutHint('view.inspector', '语境助手')}
       onclick={() => toggleInspector()}
     >
       <Icon name="panel-right" size={17} />
@@ -229,7 +250,7 @@
       iconOnly
       active={workspace.settingsOpen}
       ariaLabel="打开设置中心"
-      title="设置中心 (Ctrl+,)"
+      title={shortcutHint('app.settings', '设置中心')}
       onclick={() => (workspace.settingsOpen = true)}
     >
       <Icon name="sliders" size={16} />
@@ -311,6 +332,8 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+
+  .mt-doc-name { max-width: 18ch; }
 
   .dirty-dot {
     width: 7px;

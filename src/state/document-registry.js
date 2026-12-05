@@ -5,6 +5,7 @@
 // 切换文档零序列化开销，跨文件搜索与查重可直接读取内存最新状态。
 
 import { computeDone, isReadonlyNameRow } from '../core/parsers.js';
+import { codecFields } from '../services/document-codec.js';
 
 export const UNDO_LIMIT = 100;
 
@@ -47,7 +48,7 @@ function applyRowDeltas(paras, deltas) {
   for (const d of deltas) {
     const p = paras[d.i];
     if (!p) continue;
-    p.translation = d.translation;
+    if (!p.readOnly) p.translation = d.translation;
     if (!isReadonlyNameRow(p)) {
       p.nameTr = d.nameTr;
     }
@@ -126,9 +127,14 @@ export function createDocumentRegistry() {
         parseConf: input.parseConf ? { ...input.parseConf } : null,
         offlineRule: input.offlineRule || null,
         offlineDocument: input.offlineDocument || paras[0]?.offlineDocument || null,
-        jsonMeta: input.jsonMeta || null,
+        ...codecFields(input),
+        get jsonMeta() {
+          return this.codecMeta?.kind === 'json' ? this.codecMeta : null;
+        },
         writebackDisabled: !!input.writebackDisabled,
+        formatGuidance: input.formatGuidance || null,
         browserHandle: input.browserHandle || null,
+        fileBacked: input.fileBacked === true,
         fileStat: input.fileStat || null,
         dirty: !!input.dirty,
         editRevision: 0,
@@ -249,9 +255,9 @@ export function createDocumentRegistry() {
       if (!s) return false;
       const p = s.paras[rowIndex];
       if (!p) return false;
-      const canWriteTrans = typeof patch.translation === 'string';
+      const canWriteTrans = !p.readOnly && typeof patch.translation === 'string';
       const canWriteName = typeof patch.nameTr === 'string' && !isReadonlyNameRow(p);
-      const canWriteSrc = typeof patch.src === 'string';
+      const canWriteSrc = !p.readOnly && typeof patch.src === 'string';
       if (!canWriteTrans && !canWriteName && !canWriteSrc) return false;
       if (opts.recordUndo) {
         this.pushUndo(id, [rowIndex]);

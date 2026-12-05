@@ -237,6 +237,7 @@ function parseMirrorDocument(source, lines, mirrorShape, options){
 }
 
 const TOKEN_RE = /(<r>|\[(?:n|r|np)\]|%(?:p(?:-?\d+)?|f[^;\r\n]*);|\\{1,2}n|\[[^\]\r\n,]+,\d+\])/giu;
+const RENPY_TOKEN_RE = /\{\{|\[\[|%%|\\\\|\\n|\r\n?|\n|\{(?:\/?[a-z_]\w*(?::[a-z_][\w-]*)?(?:=[^{}\r\n]*)?|#[^{}\r\n]*|=[^{}\r\n]+|\/)\}|\[[^\[\]\r\n]+\]|%(?:\([^) \r\n]+\))?s/giu;
 
 function escapePattern(value){
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -262,18 +263,21 @@ function tokenRole(value){
 }
 
 /** 将可翻译文字与必须原样保护的引擎控制符拆开；所有 token 拼接后恒等于输入。 */
-export function tokenizeInline(text){
+export function tokenizeInline(text, profile = 'default'){
   const source = typeof text === 'string' ? text : '';
   const tokens = [];
   let cursor = 0;
-  TOKEN_RE.lastIndex = 0;
-  for (const match of source.matchAll(TOKEN_RE)){
+  const renpy = profile === 'renpy';
+  const pattern = renpy ? RENPY_TOKEN_RE : TOKEN_RE;
+  for (const match of source.matchAll(pattern)){
+    const value = match[0];
+    if (renpy && ['{{', '[[', '%%', '\\\\'].includes(value)) continue;
     const start = match.index;
     if (start > cursor){
       tokens.push({ type: 'text', role: 'text', value: source.slice(cursor, start), start: cursor, end: start, protected: false });
     }
-    const value = match[0];
-    tokens.push({ type: 'control', role: tokenRole(value), value, start, end: start + value.length, protected: true });
+    const role = renpy ? renpyTokenRole(value) : tokenRole(value);
+    tokens.push({ type: 'control', role, value, start, end: start + value.length, protected: true });
     cursor = start + value.length;
   }
   if (cursor < source.length || !tokens.length){
@@ -282,10 +286,16 @@ export function tokenizeInline(text){
   return tokens;
 }
 
+function renpyTokenRole(value){
+  if (/^(?:\\n|\r\n?|\n)$/.test(value)) return 'line-break';
+  if (/^\{(?:w|p|nw|fast)(?:=[^{}]*)?\}$/i.test(value)) return 'wait';
+  return value.startsWith('{') ? 'font' : 'command';
+}
+
 /** 用稳定、逐个唯一的占位符遮蔽引擎 token，避免机翻改写控制指令。 */
-export function maskProtectedTokens(text){
+export function maskProtectedTokens(text, profile = 'default'){
   const source = typeof text === 'string' ? text : '';
-  const controls = tokenizeInline(source).filter(token => token.protected);
+  const controls = tokenizeInline(source, profile).filter(token => token.protected);
   let namespace = 'GWCTRL';
   while (protectedNamespacePattern(namespace).test(source)) namespace += '_';
   const tokens = [];

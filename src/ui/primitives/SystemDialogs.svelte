@@ -13,6 +13,7 @@
     looksChinese,
     normalizeEncoding,
   } from '../../core/encoding.js';
+  import { canExportOriginalCopy } from '../../services/document-codec.js';
   import { EXPORT_FORMATS } from '../../core/exporter.js';
   import { redecodeActiveDocument, exportActiveDocument } from '../../services/document-service.js';
   import { runPreflightChecks } from '../../state/proof.svelte.js';
@@ -33,7 +34,7 @@
   });
 
   $effect(() => {
-    if (dialogState.mode === 'export' && doc?.writebackDisabled && selectedExport === 'original') {
+    if (dialogState.mode === 'export' && !canExportOriginalCopy(doc) && selectedExport === 'original') {
       selectedExport = 'bilingual';
     }
   });
@@ -198,7 +199,7 @@
   {#if preflight}
     {#if preflight.control + preflight.overflow + preflight.kana > 0}
       <p class="warn-box">
-        交付前体检：发现 {preflight.control} 处控制符异常、{preflight.overflow} 行超容量上限、{preflight.kana} 处疑似假名残留（非阻断，仍可导出或在「校对 → 问题」定位）。
+        交付前体检：发现 {preflight.control} 处控制符异常、{preflight.overflow} 行超容量上限、{preflight.kana} 处疑似假名残留。可在「校对 → 问题」定位。
       </p>
     {:else if preflight.total > 0}
       <p class="msg" style="font-size: var(--fs-caption); color: var(--ink-mid);">
@@ -212,7 +213,7 @@
   {/if}
   <div class="choice-list">
     {#each EXPORT_FORMATS as fmt (fmt.id)}
-      {@const disabledOriginal = fmt.id === 'original' && !!doc?.writebackDisabled && !doc?.jsonMeta}
+      {@const disabledOriginal = fmt.id === 'original' && !canExportOriginalCopy(doc)}
       <button
         type="button"
         class="choice-card"
@@ -221,7 +222,7 @@
         title={disabledOriginal ? '当前文档存在格式歧义或未完整识别，已禁止导出原格式写回' : ''}
         onclick={() => { if (!disabledOriginal) selectedExport = fmt.id; }}
       >
-        <strong>{fmt.label}{disabledOriginal ? '（当前不可用）' : ''}</strong>
+        <strong>{fmt.id === 'original' && doc?.codecMeta?.kind === 'renpy' ? 'Ren’Py 译文副本（.rpy）' : fmt.label}{disabledOriginal ? '（当前不可用）' : ''}</strong>
       </button>
     {/each}
   </div>

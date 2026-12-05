@@ -1,4 +1,5 @@
 <script>
+  import { shortcutLabel } from '../../state/app-commands.js';
   import Dialog from '../primitives/Dialog.svelte';
   import Button from '../primitives/Button.svelte';
   import Icon from '../primitives/Icon.svelte';
@@ -471,7 +472,7 @@
           <p class="empty">
             {proofKbState.entries.length
               ? '当前筛选条件下没有匹配的译注。'
-              : '译注库还是空的。在任意台词行按 Alt+K、右键「收入译注库」，或点上方「新建」开始积累。'}
+              : `译注库还是空的。${shortcutLabel('row.kbCapture') ? `在译文框按 ${shortcutLabel('row.kbCapture')}、` : ''}右键「收入译注库」，或点上方「新建」开始积累。`}
           </p>
         {:else}
           <ul class="kb-list">

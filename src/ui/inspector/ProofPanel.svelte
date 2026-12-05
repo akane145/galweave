@@ -1,6 +1,8 @@
 <script>
+  import { shortcutHint } from '../../state/app-commands.js';
   import { documentsStore } from '../../state/documents.svelte.js';
   import { requestJumpToRow } from '../../state/editor.svelte.js';
+  import { makeQaIgnoreKey } from '../../core/qa.js';
   import { resolveUniqueChangeRowIndex } from '../../core/proof-kb.js';
   import {
     batchArchiveChangesToKb,
@@ -9,6 +11,7 @@
     proofKbState,
   } from '../../state/proof-kb.svelte.js';
   import {
+    addProjectKanaWhitelist,
     approveAndContinue,
     CHANGE_SOURCES,
     exportProofReport,
@@ -21,11 +24,13 @@
     jumpProofQueue,
     proofState,
     restoreProofChange,
+    restoreRowQaIgnore,
     revertRowToMtBaseline,
     setProofEnabled,
     setProofIssueCategory,
     setProofPanelMode,
     setProofQueueKind,
+    toggleRowQaIgnore,
   } from '../../state/proof.svelte.js';
   import { IS_NO_MT } from '../../state/app-commands.js';
   import Button from '../primitives/Button.svelte';
@@ -185,7 +190,7 @@
         <Button size="sm" variant="ghost" disabled={!queue.length} onclick={() => jumpProofQueue(-1)}>上一条</Button>
         <Button size="sm" variant="ghost" disabled={!queue.length || !hasActiveRow} onclick={() => holdAndNext()}>保留·下一条</Button>
         <Button size="sm" variant="primary" disabled={!hasActiveRow} onclick={() => approveAndContinue()}>
-          <Icon name="check" size={14} /> 通过并继续{enabled ? ' (Alt+Enter)' : ''}
+          <Icon name="check" size={14} /> {enabled ? shortcutHint('proof.approveNext', '通过并继续') : '通过并继续'}
         </Button>
       </div>
       <ul class="list">
@@ -217,11 +222,30 @@
               <span class="snippet original" lang="ja">{item.origPreview || doc.paras[item.i].content || '（原文为空）'}</span>
               <span class="snippet target">{item.transPreview || formatTransPreview(doc.paras[item.i]) || '（译文为空）'}</span>
             </button>
+            <div class="diagnostic-actions">
+              <Button size="sm" variant="ghost" onclick={(event) => { event.stopPropagation(); toggleRowQaIgnore(item.i, item); }}>本行忽略</Button>
+              {#if item.kind === 'kana'}
+                <Button size="sm" variant="ghost" onclick={(event) => { event.stopPropagation(); void addProjectKanaWhitelist(item.value); }}>加白名单</Button>
+              {/if}
+            </div>
           </li>
         {:else}
           <li class="muted">此分类暂无诊断。</li>
         {/each}
       </ul>
+      {#if diag.ignoredItems.length}
+        <details class="ignored-items">
+          <summary>已忽略提示 ({diag.ignoredItems.length})</summary>
+          <ul class="list">
+            {#each diag.ignoredItems as item (item)}
+              <li class="ignored-item">
+                <span>第 {item.i + 1} 行 · {item.label}</span>
+                <Button size="sm" variant="ghost" onclick={() => restoreRowQaIgnore(item.i, makeQaIgnoreKey(item))}>恢复</Button>
+              </li>
+            {/each}
+          </ul>
+        </details>
+      {/if}
     </section>
   {:else if proofState.panelMode === 'changes'}
     <section class="card" aria-label="修改记录">
@@ -312,6 +336,11 @@
 </div>
 
 <style>
+  .diagnostic-actions { display: flex; flex-wrap: wrap; gap: var(--sp-1); padding-inline: var(--sp-2); }
+  .ignored-items { border-top: 1px solid var(--border-hair); padding-top: var(--sp-2); }
+  .ignored-items summary { cursor: pointer; color: var(--ink-mid); }
+  .ignored-item { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+  .ignored-item span { overflow-wrap: anywhere; }
   .feed, .card, .record, .list, .entry {
     display: grid;
     gap: var(--sp-2);

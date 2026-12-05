@@ -1,6 +1,6 @@
 // 单文档可携带记录；不序列化应用设置、文件句柄或设备路径。
 import { parseFile, getParseConf, setParseConf, validateParseConf, computeDone } from './parsers.js';
-import { parseJsonScript } from './json-script.js';
+import { parseNativeScript } from '../services/document-codec.js';
 import { parseFormatAny, formatParas, normalizeFormat } from './offline-formats.js';
 import { sanitizePersona } from './glossary.js';
 import { normalizeTm } from './tm.js';
@@ -32,8 +32,11 @@ function row(p, rowIndex){
   if (!p || typeof p.orig !== 'string' || typeof p.translation !== 'string') throw new Error('译文记录格式错误');
   const pr = p.pr || {};
   const seenIds = new Set();
-  return { orig:p.orig,translation:p.translation,nameTr:text(p.nameTr),src:['human','tm','mt'].includes(p.src) ? p.src : '',
+  const out = { orig:p.orig,translation:p.translation,nameTr:text(p.nameTr),src:['human','tm','mt'].includes(p.src) ? p.src : '',
     pr:{ status:['pending','issue','approved'].includes(pr.status) ? pr.status : 'pending',annotations:(pr.annotations || []).map((a, idx) => annotation(a, seenIds, rowIndex, idx)) } };
+  if (typeof p.baseTrans === 'string') out.baseTrans = p.baseTrans;
+  if (typeof p.baseNameTr === 'string') out.baseNameTr = p.baseNameTr;
+  return out;
 }
 
 /** 对可携带字段做白名单拷贝；也用于导出，防止把运行时配置混进包。 */
@@ -86,13 +89,17 @@ export function readRecordPack(raw){
       const doc = parseFormatAny(pack.document.rawText, pack.document.offlineRule);
       parsed = {paras:formatParas(doc),nl:pack.document.rawText.includes('\r\n') ? '\r\n' : '\n',trailingBlank:false};
     } else {
-      parsed = parseJsonScript(pack.document.rawText) || parseFile(pack.document.rawText);
+      const { rawText, name } = pack.document;
+      parsed = parseNativeScript(rawText, name);
+      if (!parsed && /\.rpy$/i.test(name)) throw new Error('记录包的台本结构不受支持');
+      parsed ||= parseFile(rawText);
     }
   } finally { setParseConf(old); }
   if (!parsed.paras.length || parsed.paras.length !== pack.document.rows.length) throw new Error('脚本行数与记录不一致，已取消导入');
   parsed.paras.forEach((p,i) => {
     const saved = pack.document.rows[i];
     if (p.orig !== saved.orig) throw new Error('第 ' + (i+1) + ' 行原文与记录不一致，已取消导入');
+    if (p.readOnly && p.translation !== saved.translation) throw new Error('记录包包含只读块的译文变更');
     const readonlyName = p.hasNameSlot === false;
     const keepNameTr = p.nameTr;
     Object.assign(p,saved);
@@ -107,7 +114,7 @@ export function readRecordPack(raw){
 
 /**
  * 对比记录包与目标脚本段落的差异（V1 安全预览回流：严格核对行数与逐行 orig 一致性）。
- * @returns {{ ok:true, textDiffs:Array, annoDiffs:Array } | { ok:false, reason:string }}
+ * @returns {{ ok:true, textDiffs:Array, annoDiffs:Array, rows:Array } | { ok:false, reason:string }}
  */
 export function diffRecordPackAgainstParas(pack, targetParas){
   const srcRows = pack?.document?.rows;
@@ -120,6 +127,7 @@ export function diffRecordPackAgainstParas(pack, targetParas){
   }
   const textDiffs = [];
   const annoDiffs = [];
+  const rows = [];
   for (let i = 0; i < srcRows.length; i += 1) {
     const s = srcRows[i];
     const t = dstRows[i];
@@ -127,26 +135,50 @@ export function diffRecordPackAgainstParas(pack, targetParas){
       return { ok: false, reason: `第 ${i + 1} 行原文与记录包不匹配，已阻止回流合并` };
     }
     const nameDiffers = t.hasNameSlot !== false && typeof s.nameTr === 'string' && s.nameTr !== (t.nameTr || '');
-    const transDiffers = typeof s.translation === 'string' && s.translation !== (t.translation || '');
-    if (transDiffers || nameDiffers) {
-      textDiffs.push({
-        i,
-        orig: t.content || t.orig,
-        beforeTrans: t.translation || '',
-        afterTrans: s.translation || '',
-        beforeName: t.nameTr || '',
-        afterName: t.hasNameSlot === false ? (t.nameTr || '') : (s.nameTr || ''),
-        src: s.src || t.src || '',
-        targetApproved: t.pr?.status === 'approved',
-      });
-    }
+    const transDiffers = !t.readOnly && typeof s.translation === 'string' && s.translation !== (t.translation || '');
+    const hasTextDiff = transDiffers || nameDiffers;
+    const fields = {
+      i,
+      orig: t.content || t.orig,
+      beforeTrans: t.translation || '',
+      afterTrans: s.translation || '',
+      beforeName: t.nameTr || '',
+      afterName: t.hasNameSlot === false ? (t.nameTr || '') : (s.nameTr || ''),
+      src: s.src || t.src || '',
+      targetApproved: t.pr?.status === 'approved',
+    };
+    if (hasTextDiff) textDiffs.push(fields);
     const sAnnos = Array.isArray(s.pr?.annotations) ? s.pr.annotations : [];
     const tAnnoIds = new Set((Array.isArray(t.pr?.annotations) ? t.pr.annotations : []).map((a) => a.id));
     const newAnnos = sAnnos.filter((a) => a && !tAnnoIds.has(a.id));
     const statusChanged = s.pr?.status && s.pr.status !== 'pending' && s.pr.status !== (t.pr?.status || 'pending');
-    if (newAnnos.length || statusChanged) {
-      annoDiffs.push({ i, newAnnos, status: statusChanged ? s.pr.status : '' });
+    const hasAnnoDiff = Boolean(newAnnos.length || statusChanged);
+    const status = statusChanged ? s.pr.status : '';
+    if (hasAnnoDiff) annoDiffs.push({ i, newAnnos, status });
+    if (hasTextDiff || hasAnnoDiff) {
+      const changes = [];
+      if (transDiffers) changes.push([s.baseTrans, fields.beforeTrans, fields.afterTrans]);
+      if (nameDiffers) changes.push([s.baseNameTr, fields.beforeName, fields.afterName]);
+      const bothChanged = changes.some(([base, before, after]) => typeof base === 'string' && before !== base && after !== base);
+      const noBase = changes.some(([base]) => typeof base !== 'string');
+      rows.push({
+        ...fields, hasTextDiff, hasAnnoDiff, newAnnos: newAnnos.map((anno) => ({ ...anno })), status,
+        speaker: String(t.nameTr || t.name || ''),
+        baseTrans: s.baseTrans, baseNameTr: s.baseNameTr,
+        localOnly: changes.some(([base, before, after]) => typeof base === 'string' && before !== base && after === base),
+        conflictKind: bothChanged ? 'both-changed' : noBase ? 'no-base' : 'pack-only',
+      });
     }
   }
-  return { ok: true, textDiffs, annoDiffs };
+  return { ok: true, textDiffs, annoDiffs, rows };
+}
+
+export function extractRecordPackGlossaryDelta(packGlossary, currentGlossary) {
+  const newEntries = (kind) => Object.entries(packGlossary?.[kind] || {})
+    .filter(([key]) => !Object.hasOwn(currentGlossary?.[kind] || {}, key));
+  return {
+    names: newEntries('names').map(([src, dst]) => ({ src, dst })),
+    terms: newEntries('terms').map(([src, dst]) => ({ src, dst })),
+    personas: newEntries('personas').map(([speaker, fields]) => ({ speaker, fields: { ...fields } })),
+  };
 }

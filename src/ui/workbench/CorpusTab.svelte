@@ -121,7 +121,7 @@
     <Button size="sm" onclick={() => fileInput?.click()} busy={busy}>
       <Icon name="upload" size={14} /> 导入旧作脚本…
     </Button>
-    <input type="file" multiple accept=".txt,.ks,.json,.scn,.scr,.dat" hidden bind:this={fileInput} onchange={importFiles} />
+    <input type="file" multiple accept=".txt,.ks,.json,.scn,.scr,.dat,.rpy" hidden bind:this={fileInput} onchange={importFiles} />
     <Button size="sm" variant="ghost" onclick={confirmClear} disabled={busy || !corpusState.entries.length}>清空</Button>
   </form>
 

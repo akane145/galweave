@@ -8,8 +8,9 @@
   } from '../../state/proof.svelte.js';
   import Button from '../primitives/Button.svelte';
   import Icon from '../primitives/Icon.svelte';
+  import { appCommands, currentCommandContext, registerShortcutContext, shortcutHint } from '../../state/app-commands.js';
 
-  let { rowIndex, annotations = [], composerOpen = false, onclosecomposer } = $props();
+  let { docId, rowIndex, annotations = [], composerOpen = false, onclosecomposer } = $props();
 
   const types = ['issue', 'question', 'suggestion', 'note'];
   let type = $state('issue');
@@ -43,11 +44,17 @@
     if (updateRowAnnotation(rowIndex, id, editText)) closeEdit();
   }
 
+  function annotationShortcutContext(el) {
+    return { scope: 'annotation', docId, rowIndex, field: 'annotation', el };
+  }
+
   function submitOnShortcut(event) {
-    if (event.isComposing || event.key !== 'Enter' || !event.ctrlKey) return;
+    const ctx = { ...currentCommandContext(), ...annotationShortcutContext(event.currentTarget), repeat: event.repeat };
+    const cmd = appCommands.matchEvent(event, ctx);
+    if (!cmd) return;
     event.preventDefault();
     event.stopPropagation();
-    if (!event.repeat) event.currentTarget.form?.requestSubmit();
+    appCommands.execute(cmd.id, ctx);
   }
 </script>
 
@@ -65,7 +72,8 @@
               <form onsubmit={(event) => submitEdit(event, annotation.id)}>
                 <label>
                   编辑批注
-                  <textarea rows="2" bind:value={editText} onkeydown={submitOnShortcut}></textarea>
+                  <textarea rows="2" bind:value={editText} use:registerShortcutContext={annotationShortcutContext}
+                    onkeydown={submitOnShortcut}></textarea>
                 </label>
                 <div class="actions">
                   <Button size="sm" variant="ghost" onclick={closeEdit}>取消</Button>
@@ -103,11 +111,12 @@
         </label>
         <label>
           新增批注
-          <textarea rows="2" bind:value={text} onkeydown={submitOnShortcut}></textarea>
+          <textarea rows="2" bind:value={text} use:registerShortcutContext={annotationShortcutContext}
+            onkeydown={submitOnShortcut}></textarea>
         </label>
         <div class="actions">
           <Button size="sm" variant="ghost" onclick={closeComposer}>取消</Button>
-          <Button size="sm" variant="primary" type="submit" title="添加批注 (Ctrl+Enter)" disabled={!text.trim()}>
+          <Button size="sm" variant="primary" type="submit" title={shortcutHint('annotation.submit', '添加批注')} disabled={!text.trim()}>
             <Icon name="plus" size={14} /> 添加批注
           </Button>
         </div>

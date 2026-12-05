@@ -22,6 +22,17 @@ function normalizePositiveInt(value, fallback){
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
 }
 
+function speakerOf(p){
+  return String(p.nameTr || p.name || '').trim();
+}
+
+function contextOf(p){
+  const orig = String(p.content ?? p.orig ?? '').replace(/\s+/g, ' ').trim();
+  const speaker = speakerOf(p);
+  const preview = speaker ? `${speaker}：${orig}` : orig;
+  return preview.length > 72 ? `${preview.slice(0, 72)}…` : preview;
+}
+
 /**
  * 跨文档全局搜索。
  * @param {Array<{name:string, path?:string|null, handle?:any, tabKey?:string|null, isCurrent?:boolean, paras:Array}>} docs
@@ -117,26 +128,49 @@ export function findProjectInconsistencies(docs, opts = {}){
     const docHandle = doc.handle ?? null;
     const docTabKey = doc.tabKey ?? null;
     const docIsCurrent = !!doc.isCurrent;
+    const relPath = String(doc.relPath || doc.name || '');
+    const occurrences = new Map();
+    const nextPreviews = [];
+    let nextOrig = '';
+    for (let i = doc.paras.length - 1; i >= 0; i--){
+      const p = doc.paras[i];
+      if (!p || p.isName) continue;
+      nextPreviews[i] = nextOrig;
+      nextOrig = contextOf(p);
+    }
 
+    let previous = '';
     for (let rowIndex = 0; rowIndex < doc.paras.length; rowIndex++){
       const p = doc.paras[rowIndex];
-      if (!p || p.isName || !p.done) continue;
+      if (!p || p.isName) continue;
+      const prevOrig = previous;
+      previous = contextOf(p);
+      const origKey = normalizePhrase(p.content ?? p.orig ?? '');
+      if (!origKey) continue;
+      const occ = occurrences.get(origKey) ?? 0;
+      occurrences.set(origKey, occ + 1);
+      if (!p.done) continue;
+      const trans = String(p.translation ?? '');
       const rawTv = transValue({
         brackets: !!p.brackets,
-        translation: String(p.translation ?? ''),
+        translation: trans,
       });
       if (!rawTv || !rawTv.trim()) continue;
 
-      const origKey = normalizePhrase(p.content ?? p.orig ?? '');
       const transKey = normalizePhrase(rawTv);
-      if (!origKey || !transKey) continue;
+      if (!transKey) continue;
 
       let entry = byOrig.get(origKey);
       if (!entry){
-        entry = { orig: origKey, totalCount: 0, variantsMap: new Map() };
+        entry = { orig: origKey, totalCount: 0, variantsMap: new Map(), speakerVariants: new Map(), hasSameSpeakerConflict: false };
         byOrig.set(origKey, entry);
       }
       entry.totalCount++;
+      const speaker = speakerOf(p);
+      if (entry.speakerVariants.has(speaker) && entry.speakerVariants.get(speaker) !== transKey){
+        entry.hasSameSpeakerConflict = true;
+      }
+      entry.speakerVariants.set(speaker, transKey);
 
       let variant = entry.variantsMap.get(transKey);
       if (!variant){
@@ -144,7 +178,7 @@ export function findProjectInconsistencies(docs, opts = {}){
         entry.variantsMap.set(transKey, variant);
       }
       variant.count++;
-      variant.refs.push({
+      const ref = {
         name: docName,
         path: docPath,
         handle: docHandle,
@@ -152,7 +186,29 @@ export function findProjectInconsistencies(docs, opts = {}){
         isCurrent: docIsCurrent,
         rowIndex,
         id: p.id !== undefined && p.id !== null ? String(p.id) : String(rowIndex),
-      });
+      };
+      const rowId = String(p.offlineKey || p.id || '');
+      const metadata = {
+        relPath,
+        rowKey: rowId ? `${rowId}:${occ}` : '',
+        occ,
+        speaker,
+        rawSpeaker: String(p.name || '').trim(),
+        prevOrig,
+        nextOrig: nextPreviews[rowIndex],
+        projectId: doc.projectId || '',
+        structureRevision: doc.structureRevision,
+        trans,
+      };
+      // Callers without a project path retain the legacy enumerable reference shape.
+      if (doc.relPath === undefined){
+        for (const [key, value] of Object.entries(metadata)){
+          Object.defineProperty(ref, key, { value });
+        }
+      } else {
+        Object.assign(ref, metadata);
+      }
+      variant.refs.push(ref);
     }
   }
 
@@ -165,12 +221,16 @@ export function findProjectInconsistencies(docs, opts = {}){
     out.push({
       orig: entry.orig,
       totalCount: entry.totalCount,
+      hasSameSpeakerConflict: entry.hasSameSpeakerConflict,
+      speakerCount: entry.speakerVariants.size,
+      conflictKind: entry.hasSameSpeakerConflict ? 'same-speaker' : 'cross-speaker',
       variants,
     });
   }
 
   out.sort(
     (a, b) =>
+      Number(b.hasSameSpeakerConflict) - Number(a.hasSameSpeakerConflict) ||
       b.totalCount - a.totalCount ||
       b.variants.length - a.variants.length ||
       a.orig.localeCompare(b.orig, 'ja')

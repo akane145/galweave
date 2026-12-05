@@ -301,7 +301,7 @@ export function analyzeRow(p){
   const tv = transValue(p);
   if (!tv.trim()) return { kind: 'missing' };
   // 镜像格式(dc4ph)未翻译时译文栏预填原文 —— 那是系统占位,不是用户照抄,按"漏翻"报更准
-  if (p.translation === p.content) return { kind: p.mirror ? 'missing' : 'placeholder' };
+  if (p.translation === p.content) return { kind: p.mirror || p.mirrorPlaceholder ? 'missing' : 'placeholder' };
   const r = tv.length / (orig.length || 1);
   if (r < RATIO_MIN || r > RATIO_MAX) return { kind: 'ratio', ratio: +r.toFixed(2) };
   return null;

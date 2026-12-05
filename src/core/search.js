@@ -3,7 +3,7 @@
 // 铁律: 替换只作用于 translation / nameTr, 从不修改 orig。
 
 import { getParas, recalcDone } from './model.js';
-import { transValue } from './parsers.js';
+import { computeDone, transValue } from './parsers.js';
 
 // 大小写敏感感知的 indexOf
 export function findIdx(hay, needle, start, cs){
@@ -52,7 +52,7 @@ export function computeMatches(paras, q, scope, cs){
 
 /** 对某段的某个字段做单次替换(返回是否发生) */
 export function replaceOnce(p, m, rep){
-  if (m.col === 'orig') return false;
+  if (m.col === 'orig' || p.readOnly) return false;
   if (m.col === 'name'){
     if (p.hasNameSlot === false) return false;
     p.nameTr = p.nameTr.slice(0, m.from) + rep + p.nameTr.slice(m.to);
@@ -60,7 +60,7 @@ export function replaceOnce(p, m, rep){
     return true;
   }
   p.translation = p.translation.slice(0, m.from) + rep + p.translation.slice(m.to);
-  p.done = transValue(p).trim() !== '';
+  p.done = p.mirrorPlaceholder ? computeDone(p) : transValue(p).trim() !== '';
   return true;
 }
 
@@ -87,12 +87,12 @@ export function replaceAllInParas(paras, q, rep, scope, cs){
   const replaceName = (scope === 'name');
   let total = 0, nameTotal = 0;
   paras.forEach(p => {
-    if (replaceTrans && findIdx(p.translation, q, 0, cs) !== -1){
+    if (replaceTrans && !p.readOnly && findIdx(p.translation, q, 0, cs) !== -1){
       // 先数替换前的命中次数
       let idx = 0;
       while ((idx = findIdx(p.translation, q, idx, cs)) !== -1){ total++; idx += Math.max(q.length, 1); }
       p.translation = replaceAllText(p.translation, q, rep, cs);
-      p.done = transValue(p).trim() !== '';
+      p.done = p.mirrorPlaceholder ? computeDone(p) : transValue(p).trim() !== '';
     }
     if (replaceName && p.hasNameSlot !== false && findIdx(p.nameTr, q, 0, cs) !== -1){
       let idx = 0;
@@ -110,7 +110,7 @@ export function countMatches(paras, q, scope, cs){
   const replaceTrans = (scope === 'all' || scope === 'trans');
   const replaceName = (scope === 'name');
   paras.forEach(p => {
-    if (replaceTrans){
+    if (replaceTrans && !p.readOnly){
       let idx = 0;
       while ((idx = findIdx(p.translation, q, idx, cs)) !== -1){ total++; idx += Math.max(q.length, 1); }
     }

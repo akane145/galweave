@@ -1,5 +1,5 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import TopBar from './ui/shell/TopBar.svelte';
   import ProjectDrawer from './ui/shell/ProjectDrawer.svelte';
   import StartCanvas from './ui/shell/StartCanvas.svelte';
@@ -8,6 +8,7 @@
   import StatusBar from './ui/shell/StatusBar.svelte';
   import CommandPalette from './ui/shell/CommandPalette.svelte';
   import VirtualManuscript from './ui/editor/VirtualManuscript.svelte';
+  import DeliveryChecklistView from './ui/views/DeliveryChecklistView.svelte';
   import QuickDictPopover from './ui/inspector/QuickDictPopover.svelte';
   import GlossaryDialogs from './ui/inspector/GlossaryDialogs.svelte';
   import SettingsModal from './ui/settings/SettingsModal.svelte';
@@ -23,10 +24,14 @@
   import Button from './ui/primitives/Button.svelte';
   import Icon from './ui/primitives/Icon.svelte';
   import { documentsStore } from './state/documents.svelte.js';
-  import { workspace, toggleZenMode } from './state/workspace.svelte.js';
+  import {
+    workspace, restoreWorkspaceModes, syncWorkspaceDocumentProof, toggleZenMode, workspaceModesSnapshot,
+  } from './state/workspace.svelte.js';
+  import { deliveryChecklistNeedsScan, refreshDeliveryChecklist } from './state/delivery.svelte.js';
   import { settingsStore } from './state/settings.svelte.js';
   import { appCommands, currentCommandContext } from './state/app-commands.js';
-  import { loadRecentFiles } from './state/project.svelte.js';
+  import { isEditableElement } from './core/shortcut-guard.js';
+  import { getActiveProjectRoot, loadRecentFiles, projectState } from './state/project.svelte.js';
   import { loadGlossaryForDoc } from './state/glossary.svelte.js';
   import { loadTmForDoc } from './state/tm.svelte.js';
   import { initDictState, closeQuickDictPopover } from './state/dict.svelte.js';
@@ -42,7 +47,13 @@
     sealRecoverySessionSync,
     sealRecoverySessionAsync,
     recordDocProgressToday,
+    statsState,
   } from './state/stats.svelte.js';
+  import { buildSessionSnapshot } from './core/session-resume.js';
+  import {
+    flushSessionSnapshot, getLastSession, loadLastSession, queueSessionSnapshot,
+  } from './state/session-resume.svelte.js';
+  import { toast } from './state/toast.svelte.js';
   import { choiceDialog } from './state/dialogs.svelte.js';
   import { platform } from './platform/adapter.js';
   import {
@@ -50,30 +61,99 @@
     openDroppedFiles,
     saveAllDirtyDocuments,
     flushAllDocAutosaves,
+    pickAndOpenScript,
+    resumeDesktopSession,
   } from './services/document-service.js';
 
   const doc = $derived(documentsStore.active);
   const hasBg = $derived(!!settingsStore.current.bgDataUrl);
   let lastLoadedDocId = '';
+  let workspaceRestored = false;
+  let sessionReady = $state(false);
+  let resuming = $state(false);
+
+  function captureSession() {
+    if (!sessionReady || resuming) return;
+    void documentsStore.activeRowIndex;
+    const snapshot = buildSessionSnapshot(getActiveProjectRoot(), documentsStore.list, documentsStore.activeId);
+    untrack(() => queueSessionSnapshot(snapshot));
+  }
+
+  $effect(captureSession);
+
+  function flushSession() {
+    captureSession();
+    flushSessionSnapshot();
+  }
+
+  async function continueLastSession() {
+    const snapshot = getLastSession();
+    if (!snapshot || resuming || !sessionReady || statsState.recoveryVisible || documentsStore.list.length) return;
+    resuming = true;
+    try {
+      if (!platform.isDesktop() || !snapshot.openDocs.some((entry) => entry.path)) {
+        await pickAndOpenScript();
+      } else {
+        const opened = await resumeDesktopSession(snapshot, () => resuming && !statsState.recoveryVisible && !projectState.loading);
+        if (!opened && !documentsStore.list.length) toast.info('找不到上次打开的脚本，请重新选择文件。');
+      }
+    } finally {
+      resuming = false;
+    }
+  }
+
+  $effect(() => {
+    if (!settingsStore.hydrated) return;
+    if (!workspaceRestored) {
+      untrack(() => restoreWorkspaceModes(settingsStore.savedWorkspaceModes));
+      workspaceRestored = true;
+    }
+    const snapshot = workspaceModesSnapshot();
+    untrack(() => settingsStore.syncWorkspaceModes(snapshot));
+  });
+
+  $effect(() => {
+    if (workspace.mainView === 'delivery' && deliveryChecklistNeedsScan()) {
+      untrack(() => { void refreshDeliveryChecklist(); });
+    }
+  });
 
   // 启动初始化放在 onMount 中，避免同步读取/写入响应式状态触发 $effect 循环
   onMount(() => {
     let disposed = false;
+    loadLastSession();
     loadRecentFiles();
     initDictState();
-    void settingsStore.hydrateFromDisk();
-    void loadOfflineFormatRules();
-    void initRecoverySession();
+    void Promise.allSettled([
+      settingsStore.hydrateFromDisk(),
+      loadOfflineFormatRules(),
+      initRecoverySession(),
+    ]).then(async () => {
+      if (disposed) return;
+      try {
+        const snapshot = getLastSession();
+        if (snapshot && platform.isDesktop() && settingsStore.autoResumeSession
+          && !statsState.recoveryVisible && !documentsStore.list.length
+          && !projectState.loading && !getActiveProjectRoot()) {
+          await resumeDesktopSession(snapshot, () => !disposed && !statsState.recoveryVisible && !projectState.loading);
+        }
+      } finally {
+        if (!disposed) sessionReady = true;
+      }
+    });
     void refreshMtConfigState();
     void loadProofKb();
 
     const onBeforeUnload = (e) => {
+      flushSession();
       if (documentsStore.anyDirty) {
         e.preventDefault();
         e.returnValue = '';
       }
     };
     const onPageHide = () => {
+      flushSession();
+      void settingsStore.flushWorkspaceModes();
       sealRecoverySessionSync();
     };
     const onWindowDragOver = (e) => {
@@ -137,7 +217,9 @@
             } else {
               await flushAllDocAutosaves();
             }
+            await settingsStore.flushWorkspaceModes();
             await sealRecoverySessionAsync();
+            flushSession();
             await win.destroy();
           });
         })
@@ -150,6 +232,8 @@
 
     return () => {
       disposed = true;
+      resuming = false;
+      flushSessionSnapshot();
       window.removeEventListener('beforeunload', onBeforeUnload);
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('dragover', onWindowDragOver);
@@ -165,26 +249,29 @@
     if (id === lastLoadedDocId) return;
     const prevId = lastLoadedDocId;
     lastLoadedDocId = id;
-    const active = documentsStore.getActiveRaw();
-    closeQuickDictPopover();
-    closeContextMenu();
-    setSpeakerFilter('');
-    onMtDocumentSwitch(prevId, id);
-    void loadGlossaryForDoc(active);
-    void loadTmForDoc(active);
-    void loadProofForDoc(active);
-    updateRecoverySessionDoc(active);
-    void recordDocProgressToday(active);
+    untrack(() => {
+      const active = documentsStore.getActiveRaw();
+      closeQuickDictPopover();
+      closeContextMenu();
+      setSpeakerFilter('');
+      onMtDocumentSwitch(prevId, id);
+      void loadGlossaryForDoc(active);
+      void loadTmForDoc(active);
+      void loadProofForDoc(active);
+      syncWorkspaceDocumentProof(active);
+      updateRecoverySessionDoc(active);
+      void recordDocProgressToday(active);
+    });
   });
 
   function onGlobalKeydown(e) {
     if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
-    if (e.key === 'Escape' && workspace.zenMode) {
+    const ctx = { ...currentCommandContext(), editableTarget: isEditableElement(e.target) };
+    if (e.key === 'Escape' && workspace.zenMode && !ctx.modalOpen) {
       e.preventDefault();
       toggleZenMode();
       return;
     }
-    const ctx = currentCommandContext();
     const cmd = appCommands.matchEvent(e, ctx);
     if (cmd) {
       e.preventDefault();
@@ -195,7 +282,7 @@
 
 <svelte:window onkeydown={onGlobalKeydown} />
 
-<a class="skip-link" href="#stage">跳到翻译稿</a>
+<a class="skip-link" href="#stage">{workspace.mainView === 'delivery' ? '跳到交付清单' : '跳到翻译稿'}</a>
 
 <!-- 背景图层与可读性遮罩（AGENTS.md Q7） -->
 <div id="bgLayer" class="bg-layer" aria-hidden="true"></div>
@@ -211,14 +298,21 @@
       <ProjectDrawer />
     {/if}
 
-    <main id="stage" class="stage" aria-label="翻译稿舞台">
+    <main id="stage" class="stage" aria-label={workspace.mainView === 'delivery' ? '交付清单' : '翻译稿舞台'}>
       <RecoveryBanner />
-      {#if !doc}
-        <StartCanvas />
+      {#if workspace.mainView === 'delivery'}
+        <DeliveryChecklistView />
       {:else}
-        <VirtualManuscript {doc} />
+        {#if doc}
+          <VirtualManuscript {doc} />
+        {:else}
+          <StartCanvas
+            resumeReady={sessionReady && !statsState.recoveryVisible}
+            resumeBusy={resuming}
+            onresume={continueLastSession}
+          />
+        {/if}
       {/if}
-
       {#if !workspace.zenMode}
         <BottomWorkbench />
       {/if}

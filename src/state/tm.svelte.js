@@ -4,12 +4,15 @@ import {
   emptyTm,
   normalizeTm,
   loadTm,
-  saveTm,
+  pruneTm,
   collectFromParas,
   confirmEntry,
   addEntry,
   TM_STATUS,
+  TM_VERSION,
 } from '../core/tm.js';
+import { readGalweaveFile, writeGalweaveFile } from '../core/fs.js';
+import { dirnameOf } from '../core/project-root.js';
 import { platform } from '../platform/adapter.js';
 import { documentsStore } from './documents.svelte.js';
 import { toast } from './toast.svelte.js';
@@ -17,9 +20,12 @@ import { scheduleDocAutosave } from '../services/document-service.js';
 
 let tmLoadSeq = 0;
 
-export function tmKeyForDoc(doc) {
-  const ns = platform.namespaceFor(doc);
+function tmKeyForNamespace(ns) {
   return ns.mode === 'record' ? ns.portableKey : (ns.projectDir || ns.stateKey || 'global');
+}
+
+export function tmKeyForDoc(doc) {
+  return tmKeyForNamespace(platform.namespaceFor(doc));
 }
 
 export function isTmReadyForDoc(doc) {
@@ -30,31 +36,32 @@ export function isTmReadyForDoc(doc) {
 export async function getTmDataForDoc(doc) {
   if (!doc) return emptyTm();
   if (isTmReadyForDoc(doc)) return normalizeTm(tmState.data);
-  return readTmByDoc(doc);
+  return readTmByDoc(doc, await platform.resolveProjectNamespace(doc));
 }
 
-async function readTmByDoc(doc) {
-  const ns = platform.namespaceFor(doc);
+async function readTmByDoc(doc, ns) {
   if (ns.mode === 'record') {
     const saved = await platform.kvGet(`record-tm:${ns.portableKey}`);
     if (saved) return normalizeTm(saved);
     return normalizeTm(await loadTm(ns.portableKey));
   }
-  if (doc?.path) {
-    return normalizeTm(await loadTm(doc.path));
+  if (ns.projectDir) {
+    const raw = await readGalweaveFile(ns.projectDir, 'tm.json', { directory: true });
+    if (raw == null && dirnameOf(doc.path) !== ns.projectDir) return loadTm(doc.path);
+    try { return normalizeTm(JSON.parse(raw)); } catch { return emptyTm(); }
   }
   const saved = await platform.kvGet('tm:global');
   return saved ? normalizeTm(saved) : emptyTm();
 }
 
-async function writeTmByDoc(doc, tmData) {
+async function writeTmByDoc(ns, tmData) {
   const clean = normalizeTm(tmData);
-  const ns = platform.namespaceFor(doc);
   try {
     if (ns.mode === 'record') {
       await platform.kvPut(`record-tm:${ns.portableKey}`, clean);
-    } else if (doc?.path) {
-      await saveTm(doc.path, clean);
+    } else if (ns.projectDir) {
+      const payload = { version: TM_VERSION, updatedAt: new Date().toISOString(), entries: pruneTm(clean).entries };
+      await writeGalweaveFile(ns.projectDir, 'tm.json', JSON.stringify(payload, null, 2), { directory: true });
     } else {
       await platform.kvPut('tm:global', clean);
     }
@@ -70,7 +77,7 @@ export const tmState = $state({
 export async function loadTmForDoc(doc) {
   const seq = ++tmLoadSeq;
   const targetDocId = doc?.id || '';
-  const nextKey = tmKeyForDoc(doc);
+  let nextKey = tmKeyForDoc(doc);
   if (tmState.projectKey !== nextKey) {
     // 切换命名空间时立即清空旧项目记忆，防止加载空窗期内把 A 项目的 TM 展示或写入 B 项目
     tmState.projectKey = '';
@@ -78,7 +85,10 @@ export async function loadTmForDoc(doc) {
   }
   tmState.loading = true;
   try {
-    const loaded = await readTmByDoc(doc);
+    const ns = await platform.resolveProjectNamespace(doc);
+    if (seq !== tmLoadSeq) return;
+    nextKey = tmKeyForNamespace(ns);
+    const loaded = await readTmByDoc(doc, ns);
     if (seq !== tmLoadSeq) return;
     if (targetDocId && documentsStore.activeId && documentsStore.activeId !== targetDocId) return;
     tmState.projectKey = nextKey;
@@ -94,26 +104,27 @@ export async function loadTmForDoc(doc) {
 }
 
 async function persistTm(doc, tmData = tmState.data) {
-  await writeTmByDoc(doc, tmData);
+  await writeTmByDoc(platform.namespaceFor(doc), tmData);
 }
 
 /** 从指定文档收割已完成行写入其所属命名空间的翻译记忆（正确解构 {tm, added}，绝不写错对象结构） */
 export async function harvestTmFromDoc(doc = documentsStore.active, rowIndices = null) {
   if (!doc || !doc.paras?.length) return 0;
-  const targetKey = tmKeyForDoc(doc);
+  const ns = await platform.resolveProjectNamespace(doc);
+  const targetKey = tmKeyForNamespace(ns);
   const paras = Array.isArray(rowIndices)
     ? rowIndices.map((i) => doc.paras[i]).filter(Boolean)
     : doc.paras;
   if (!paras.length) return 0;
 
   const isCurrentKey = targetKey === tmState.projectKey;
-  const baseTm = isCurrentKey ? normalizeTm(tmState.data) : await readTmByDoc(doc);
+  const baseTm = isCurrentKey ? normalizeTm(tmState.data) : await readTmByDoc(doc, ns);
   const res = collectFromParas(paras, baseTm, Date.now(), { preserveConfirmedDst: true });
   const nextTm = normalizeTm(res?.tm || baseTm);
   if (tmState.projectKey === targetKey) {
     tmState.data = nextTm;
   }
-  await persistTm(doc, nextTm);
+  await writeTmByDoc(ns, nextTm);
   return Number(res?.added) || 0;
 }
 

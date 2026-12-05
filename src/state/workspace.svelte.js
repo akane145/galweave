@@ -1,18 +1,25 @@
 // src/state/workspace.svelte.js — 方案 A（沉浸台本 · 动态双翼）工作台壳体状态
 
+import {
+  DEFAULT_WORKSPACE_LAYOUT,
+  DEFAULT_WORKSPACE_MODE,
+  IS_NO_MT,
+  WORKSPACE_MODES,
+  deliveryReturnMode,
+  isWorkspaceMode,
+  migrateWorkspaceModes,
+  restoreWorkspaceLayout,
+  saveWorkspaceLayout,
+  syncDocumentProof,
+  workspaceModeTransition,
+} from '../core/workspace-modes.js';
+import { documentsStore } from './documents.svelte.js';
+import { setProofEnabled, setProofFilter, setProofPanelMode, setProofQueueKind } from './proof.svelte.js';
+
 export const workspace = $state({
-  // 左侧项目抽屉（默认收起，释放 220+ px 阅读宽度）
-  projectDrawerOpen: false,
-  // 右侧扁平 4 视图语境助手：'context' | 'dict' | 'glossary' | 'proof'
-  inspectorOpen: true,
-  inspectorTab: 'context',
-  inspectorWidth: 340,
-  // 底部非阻塞工作区：'search' | 'dup' | 'replace' | 'mt' | 'normalize' | 'raw'
-  workbenchOpen: false,
-  workbenchTab: 'search',
-  workbenchHeight: 240,
-  // 中央台本布局模式：'manuscript'（纵排台本） | 'split'（宽屏双栏对照）
-  editorLayout: 'manuscript',
+  mode: DEFAULT_WORKSPACE_MODE,
+  mainView: 'editor',
+  ...DEFAULT_WORKSPACE_LAYOUT,
   // 舞台顶部滑出条
   findBarOpen: false,
   replaceOpen: false,
@@ -27,6 +34,61 @@ export const workspace = $state({
   kbOpen: false,
   kbCaptureOpen: false,
 });
+
+let modeLayouts = $state.raw({});
+let lastEditingMode = 'translate';
+const layoutOptions = { noMt: IS_NO_MT };
+
+export function workspaceModesSnapshot() {
+  return { version: 1, last: workspace.mode, layouts: saveWorkspaceLayout(modeLayouts, workspace.mode, workspace) };
+}
+
+export function syncWorkspaceDocumentProof(doc, { entering = false } = {}) {
+  const { mode } = workspace;
+  const defaults = WORKSPACE_MODES[mode];
+  const changed = syncDocumentProof(mode, doc, setProofEnabled);
+  if (defaults.proofQueue && (entering || changed)) {
+    setProofQueueKind(defaults.proofQueue);
+    setProofPanelMode('queue');
+    if (doc) setProofFilter(defaults.proofFilter);
+  }
+}
+
+export function restoreWorkspaceModes(saved) {
+  const { last, layouts } = migrateWorkspaceModes(saved, workspace);
+  modeLayouts = layouts;
+  if (last !== 'deliver') lastEditingMode = last;
+  Object.assign(workspace, restoreWorkspaceLayout(layouts, last, workspace, layoutOptions));
+  workspace.mode = last;
+  workspace.mainView = WORKSPACE_MODES[last].mainView;
+  syncWorkspaceDocumentProof(documentsStore.getActiveRaw(), { entering: true });
+}
+
+export function switchWorkspaceMode(nextMode) {
+  if (!isWorkspaceMode(nextMode)) return;
+  if (workspace.mode !== 'deliver') lastEditingMode = workspace.mode;
+  if (nextMode !== 'deliver') lastEditingMode = nextMode;
+  if (workspace.mode === nextMode) {
+    workspace.mainView = WORKSPACE_MODES[nextMode].mainView;
+    return;
+  }
+  const { layouts, layout, mainView } = workspaceModeTransition(workspace, modeLayouts, nextMode, layoutOptions);
+  modeLayouts = layouts;
+  Object.assign(workspace, layout, { mode: nextMode, mainView });
+  syncWorkspaceDocumentProof(documentsStore.getActiveRaw(), { entering: true });
+}
+
+export function openDeliveryChecklist() {
+  switchWorkspaceMode('deliver');
+}
+
+export function closeDeliveryChecklist({ restoreMode = false } = {}) {
+  if (restoreMode && workspace.mode === 'deliver') {
+    switchWorkspaceMode(deliveryReturnMode(lastEditingMode));
+    return;
+  }
+  workspace.mainView = 'editor';
+}
 
 export function toggleProjectDrawer() {
   workspace.projectDrawerOpen = !workspace.projectDrawerOpen;

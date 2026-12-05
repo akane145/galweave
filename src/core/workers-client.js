@@ -115,7 +115,7 @@ async function callWorker(which, payload){
 function snapshotParas(list){
   return (Array.isArray(list) ? list : []).map(p => ({
     content: p.content, translation: p.translation, nameTr: p.nameTr,
-    isName: !!p.isName, hasNameSlot: p.hasNameSlot, id: p.id || '',
+    isName: !!p.isName, hasNameSlot: p.hasNameSlot, readOnly: !!p.readOnly, id: p.id || '',
   }));
 }
 
@@ -133,6 +133,10 @@ export async function searchJumpToIndex(v){
 }
 export async function recogDetect(text, file){
   return callWorker('recog', { type: 'detect', text, file });
+}
+export async function rankFormats(text, userRules = []){
+  // Svelte state can contain proxies, which structured clone rejects.
+  return callWorker('recog', { type: 'rankFormats', text, userRules: JSON.parse(JSON.stringify(userRules)) });
 }
 export async function recogCanonicalize(profile){
   return callWorker('recog', { type: 'canonicalize', profile });

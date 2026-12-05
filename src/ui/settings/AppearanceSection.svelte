@@ -53,6 +53,11 @@
       <Segmented options={densities} value={prefs.density} ariaLabel="阅读密度"
         onchange={(density) => settingsStore.updateDraft({ density })} />
     </div>
+    <label class="row">
+      <span>启动时继续上次工作（桌面版）</span>
+      <input type="checkbox" checked={prefs.autoResumeSession}
+        onchange={(event) => settingsStore.updateDraft({ autoResumeSession: event.currentTarget.checked })} />
+    </label>
   </div>
 
   <div class="group">

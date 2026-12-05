@@ -9,9 +9,11 @@
   import MtTaskTab from '../workbench/MtTaskTab.svelte';
   import NormalizePreviewTab from '../workbench/NormalizePreviewTab.svelte';
   import RawSourceTab from '../workbench/RawSourceTab.svelte';
+  import { workbenchState } from '../../state/workbench.svelte.js';
   import { workspace } from '../../state/workspace.svelte.js';
-  import { IS_NO_MT } from '../../state/app-commands.js';
+  import { IS_NO_MT, shortcutHint } from '../../state/app-commands.js';
   import { mtState, getMtTaskView } from '../../state/mt.svelte.js';
+  import { partitionWorkspaceTabs, workspaceTabModes } from '../../core/workspace-modes.js';
 
   const mtView = $derived(!IS_NO_MT && mtState.batchRunning ? getMtTaskView() : null);
 
@@ -20,11 +22,14 @@
       { id: 'search', label: '跨文件搜索' },
       { id: 'corpus', label: '历史语料' },
       { id: 'dup', label: '译法查重' },
-      { id: 'replace', label: '全部替换' },
+      { id: 'replace', label: '差异审阅', badge: workbenchState.diffReview ? '待审阅' : undefined },
       ...(IS_NO_MT ? [] : [{ id: 'mt', label: mtState.batchRunning ? '批量机翻 · 运行中' : '批量机翻' }]),
       { id: 'normalize', label: '标点预览' },
       { id: 'raw', label: '原始文本' },
-    ],
+    ].map((tab) => ({ ...tab, modes: workspaceTabModes('workbench', tab.id) })),
+  );
+  const visibleTabs = $derived(
+    partitionWorkspaceTabs(tabs, 'workbench', workspace.mode, workspace.workbenchTab, { noMt: IS_NO_MT }),
   );
 
   let dragging = false;
@@ -89,7 +94,9 @@
     <header class="head">
       <div class="head-left">
         <Segmented
-          options={tabs}
+          options={visibleTabs.primary}
+          overflow={visibleTabs.overflow}
+          overflowAbove
           value={workspace.workbenchTab}
           ariaLabel="底部工作区标签"
           onchange={(id) => (workspace.workbenchTab = id)}
@@ -103,7 +110,7 @@
         size="sm"
         iconOnly
         ariaLabel="收起底部工作区"
-        title="收起 (Ctrl+J)"
+        title={shortcutHint('view.workbench', '收起')}
         onclick={() => (workspace.workbenchOpen = false)}
       >
         <Icon name="x" size={15} />

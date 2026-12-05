@@ -139,7 +139,7 @@ export async function pickBrowserFile(){
   if (window.showOpenFilePicker){
     try {
       const [h] = await window.showOpenFilePicker({
-        types: [{ description: '文本文件', accept: { 'text/plain': ['.txt', '.ks'] } }],
+        types: [{ description: '文本文件', accept: { 'text/plain': ['.txt', '.ks', '.rpy'] } }],
         multiple: false
       });
       const f = await h.getFile();
@@ -301,7 +301,7 @@ export async function writeAppFile(name, content){
 export async function openFileDialog(filters){
   if (isTauri()){
     const { open } = await tauriDialog();
-    const res = await open({ multiple: false, filters: filters || [{ name: '文本文件', extensions: ['txt', 'ks'] }] });
+    const res = await open({ multiple: false, filters: filters || [{ name: '文本文件', extensions: ['txt', 'ks', 'rpy'] }] });
     if (res === null) return null;
     return { path: res, name: res.split(/[\\/]/).pop() || res };
   }
@@ -315,7 +315,7 @@ export async function openFileDialog(filters){
 export async function openFilesDialog(filters){
   if (isTauri()){
     const { open } = await tauriDialog();
-    const res = await open({ multiple: true, filters: filters || [{ name: '文本文件', extensions: ['txt', 'ks'] }] });
+    const res = await open({ multiple: true, filters: filters || [{ name: '文本文件', extensions: ['txt', 'ks', 'rpy'] }] });
     if (!res) return [];
     const list = Array.isArray(res) ? res : [res];
     return list
@@ -344,13 +344,13 @@ export async function getAppDir(){
 }
 
 /** 另存为对话框。返回 { path, name } 或 null(取消)。defaultDir 指定默认目录;
- *  filters 可选,形如 [{ name, extensions }],默认 txt/json。 */
+ *  filters 可选,形如 [{ name, extensions }],默认 txt/json/rpy。 */
 export async function saveFileDialog(suggestedName, defaultDir, filters){
   if (isTauri()){
     const { save } = await tauriDialog();
     const name = suggestedName || '译文.txt';
     const def = defaultDir ? String(defaultDir).replace(/[\\/]+$/, '') + '\\' + name : name;
-    const res = await save({ defaultPath: def, filters: filters || [{ name: '文本文件', extensions: ['txt', 'json'] }] });
+    const res = await save({ defaultPath: def, filters: filters || [{ name: '文本文件', extensions: ['txt', 'json', 'rpy'] }] });
     if (res === null) return null;
     return { path: res, name: res.split(/[\\/]/).pop() || res };
   }
@@ -374,7 +374,7 @@ export async function downloadTextWithDialog(content, name, defaultDir, writeOpt
     try {
       const handle = await window.showSaveFilePicker({
         suggestedName: name,
-        types: [{ description: '文本文件', accept: { 'text/plain': ['.txt', '.json'] } }],
+        types: [{ description: '文本文件', accept: { 'text/plain': ['.txt', '.json', '.rpy'] } }],
       });
       if (writeOpts?.forbidHandle && typeof handle.isSameEntry === 'function') {
         if (await handle.isSameEntry(writeOpts.forbidHandle)) {
@@ -463,27 +463,31 @@ function normalizeParas(paras){
 }
 
 // 桌面端: 读 .galweave/<name>.progress.json;旧位置回退 + 自动迁移;不存在/损坏返回 undefined
+async function readJsonObject(path){
+  try {
+    const data = JSON.parse(await readTextFileSource(path));
+    return data && typeof data === 'object' && !Array.isArray(data) ? data : null;
+  } catch { return null; }
+}
+
+async function readProgressFile(path){
+  const data = await readJsonObject(path);
+  return Array.isArray(data?.paras) ? data : undefined;
+}
+
 async function fileSavedState(key){
   if (!isTauri() || !isAbsPath(key)) return undefined;
-  const read = async (p) => {
-    try {
-      const raw = await readTextFileSource(p);
-      if (!raw) return undefined;
-      const data = JSON.parse(raw);
-      return (data && Array.isArray(data.paras)) ? data : undefined;
-    } catch (e) { return undefined; }
-  };
   // 新位置
-  let data = await read(progressFilePath(key));
+  let data = await readProgressFile(progressFilePath(key));
   if (data) return data;
   // 旧位置回退: 仅当新位置写入成功且可读回验证后，才删除旧副本（防止迁移写失败丢唯一副本）
   const legacy = legacyProgressFilePath(key);
-  data = await read(legacy);
+  data = await readProgressFile(legacy);
   if (data){
     let migrated = false;
     try {
       await writeTextFileSource(progressFilePath(key), JSON.stringify({ version: 1, updatedAt: data.updatedAt, paras: data.paras }, null, 2));
-      const verify = await read(progressFilePath(key));
+      const verify = await readProgressFile(progressFilePath(key));
       if (verify && Array.isArray(verify.paras) && verify.paras.length === data.paras.length){
         migrated = true;
       }
@@ -527,11 +531,16 @@ async function fileRemoveState(key){
   } catch (e) { return false; }
 }
 
-function idbOpen(){
+function idbOpen(readOnly = false){
   return new Promise((resolve, reject) => {
-    if (!window.indexedDB){ reject(new Error('no indexedDB')); return; }
-    const req = window.indexedDB.open(DB_NAME, 1);
+    const indexedDB = globalThis.indexedDB ?? globalThis.window?.indexedDB;
+    if (!indexedDB){ reject(new Error('no indexedDB')); return; }
+    const req = readOnly ? indexedDB.open(DB_NAME) : indexedDB.open(DB_NAME, 1);
     req.onupgradeneeded = () => {
+      if (readOnly){
+        req.transaction.abort();
+        return;
+      }
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
     };
@@ -540,9 +549,10 @@ function idbOpen(){
   });
 }
 
-async function idbGet(key){
+async function idbGet(key, readOnly = false){
+  let db;
   try {
-    const db = await idbOpen();
+    db = await idbOpen(readOnly);
     return await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE, 'readonly');
       const req = tx.objectStore(STORE).get(key);
@@ -550,6 +560,7 @@ async function idbGet(key){
       req.onerror = () => reject(req.error);
     });
   } catch (e) { return undefined; }
+  finally { if (readOnly) db?.close(); }
 }
 
 async function idbPut(key, val){
@@ -600,6 +611,38 @@ function savedStateTimestamp(s){
     if (Number.isFinite(parsed)) return parsed;
   }
   return 0;
+}
+
+/** Read progress for scanning without migrating sidecars or creating an IndexedDB store. */
+export async function readSavedStateReadOnly(key){
+  if (!key) return null;
+  let file = null;
+  if (isTauri() && isAbsPath(key)){
+    const modern = await readProgressFile(progressFilePath(key));
+    if (modern) file = { data: modern, source: 'modern' };
+    else {
+      const legacy = await readProgressFile(legacyProgressFilePath(key));
+      if (legacy) file = { data: legacy, source: 'legacy' };
+    }
+  }
+  // The desktop writer also falls back to IndexedDB when the source directory is read-only.
+  const data = await idbGet(key, true);
+  if (Array.isArray(data?.paras) && (!file || savedStateTimestamp(data) > savedStateTimestamp(file.data))){
+    return { data, source: 'idb' };
+  }
+  return file;
+}
+
+/** Read proof state without migrating a legacy desktop sidecar. */
+export async function readProofStateReadOnly(key){
+  if (!key) return null;
+  if (isTauri() && isAbsPath(key)){
+    const modern = galweavePath(key, basenameOf(key) + '.proof.json');
+    return await readJsonObject(modern) || await readJsonObject(key + '.proof.json');
+  }
+  const prefix = key.startsWith('record:') ? 'record-proof:' : 'proof:';
+  const data = await idbGet(prefix + key, true);
+  return data && typeof data === 'object' && !Array.isArray(data) ? data : null;
 }
 
 export async function savedState(name){
@@ -684,14 +727,15 @@ export async function removeFile(path){
  * 例：tmPathDisplay('C:/game/story.ks') → 'C:/game/.galweave/tm.json'
  * 纯字符串拼接，不做 I/O；供 UI 显示与调用方拼路径。
  */
-export function galweavePath(sourcePath, fileName){
+export function galweavePath(sourcePath, fileName, { directory = false } = {}){
   if (!isAbsPath(sourcePath)) return '';
-  return dirOf(sourcePath) + '/.galweave/' + fileName;
+  const dir = directory ? sourcePath.replace(/[\\/]+$/, '') : dirOf(sourcePath);
+  return dir + '/.galweave/' + fileName;
 }
 
 /** 读 `.galweave/<fileName>`（桌面版）；失败/不存在返回 null */
-export async function readGalweaveFile(sourcePath, fileName){
-  const p = galweavePath(sourcePath, fileName);
+export async function readGalweaveFile(sourcePath, fileName, opts){
+  const p = galweavePath(sourcePath, fileName, opts);
   if (!p) return null;
   try { return await readTextFileSource(p); } catch (e) { return null; }
 }
@@ -699,8 +743,8 @@ export async function readGalweaveFile(sourcePath, fileName){
 /** 写 `.galweave/<fileName>`（桌面版）；失败返回 false。
  *  一律 noBackup：这些文件本身就在 `.galweave/` 下，再备份会套出
  *  `.galweave/.galweave/*.bak`；历史快照与进度文件本身已是它们的备份。 */
-export async function writeGalweaveFile(sourcePath, fileName, content){
-  const p = galweavePath(sourcePath, fileName);
+export async function writeGalweaveFile(sourcePath, fileName, content, opts){
+  const p = galweavePath(sourcePath, fileName, opts);
   if (!p) return false;
   try { await writeTextFileSource(p, content, { noBackup: true }); return true; } catch (e) { return false; }
 }

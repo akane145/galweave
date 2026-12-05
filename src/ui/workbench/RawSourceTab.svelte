@@ -5,7 +5,9 @@
   import { buildRawDocumentView, filterRawLines, nearestMappedRow } from '../../core/raw-source.js';
   import { documentsStore } from '../../state/documents.svelte.js';
   import { requestJumpToRow } from '../../state/editor.svelte.js';
-  import { addIgnorePrefixToOfflineRule, openWizardWithRawSample } from '../../state/format-wizard.svelte.js';
+  import {
+    addIgnorePrefixToOfflineRule, copyPresetToMyRules, detectFormatPreviewOnly, openWizardWithRawSample,
+  } from '../../state/format-wizard.svelte.js';
   import { reparseActiveDocumentWithRules } from '../../services/document-service.js';
   import { confirmDialog } from '../../state/dialogs.svelte.js';
   import { toast } from '../../state/toast.svelte.js';
@@ -16,6 +18,9 @@
   let query = $state('');
   let includeIgnored = $state(false);
   let showContext = $state(true);
+  let applyingFormat = $state(false);
+  let detected = $state(null);
+  let detecting = $state(false);
 
   const doc = $derived.by(() => {
     void documentsStore.structureVersion;
@@ -23,6 +28,22 @@
     return documentsStore.active;
   });
   const activeRowIndex = $derived(documentsStore.activeRowIndex);
+  const guidance = $derived(doc?.formatGuidance);
+
+  $effect(() => {
+    const text = doc?.rawText;
+    const name = doc?.name;
+    if (!text || !guidance || guidance.candidates.length) return;
+    let cancelled = false;
+    detected = null;
+    detecting = true;
+    void detectFormatPreviewOnly(text, name).then(result => {
+      if (cancelled) return;
+      detected = result;
+      detecting = false;
+    });
+    return () => { cancelled = true; };
+  });
 
   const rawView = $derived.by(() => {
     void documentsStore.structureVersion;
@@ -93,8 +114,27 @@
 
   function guessIgnorePrefix(text) {
     const trimmed = String(text || '').trim();
-    const m = /^([@#*;/%]+|[A-Za-z_][A-Za-z0-9_]{0,16}:?)/.exec(trimmed);
-    return m ? m[1] : trimmed.slice(0, 8);
+    const m = trimmed.match(/^([@#*;/%]+[\w-]*|[A-Za-z_][\w-]*:?)/);
+    return m ? m[1].slice(0, 100) : '';
+  }
+
+  async function applyCandidate(candidate, prefix = '') {
+    const target = doc;
+    if (!target || applyingFormat) return;
+    if (prefix && candidate.rule.ignore.length >= 20) {
+      toast.warning('忽略前缀已达上限，请在格式向导中调整。');
+      return;
+    }
+    const selectedRule = prefix
+      ? { ...candidate.rule, ignore: [...new Set([...candidate.rule.ignore, prefix])] }
+      : candidate.rule;
+    applyingFormat = true;
+    try {
+      const applied = await reparseActiveDocumentWithRules(target, { selectedRule });
+      if (!applied && prefix && documentsStore.activeId === target.id) copyPresetToMyRules(selectedRule, target.rawText);
+    } finally {
+      applyingFormat = false;
+    }
   }
 
   async function ignoreUnmatchedLine(ln) {
@@ -157,6 +197,53 @@
   </header>
 
   <div class="body">
+    {#if guidance}
+      <section class="format-guidance" aria-label="格式侦测推荐">
+        <h3>格式侦测推荐</h3>
+        {#if doc.writebackDisabled}
+          <p>当前为只读预览，原文件写回已锁定。规则须通过全文校验后才能写回。</p>
+        {/if}
+        {#if guidance.partialScan}
+          <p>排序仅扫描前 {guidance.sampledLineCount} 行，下方匹配结果已经过全文复验。</p>
+        {/if}
+        {#each guidance.candidates as candidate (candidate.id)}
+          <details open={candidate === guidance.candidates[0]}>
+            <summary>{candidate.name} · {candidate.unmatchedCount ? '接近匹配' : '完全匹配'} {Math.round(candidate.coverage * 100)}% · {candidate.recordCount} 条记录</summary>
+            {#each candidate.previewRows as row, index (index)}
+              <div class="preview-pair"><code>{row.source}</code> → <code>{row.target}</code></div>
+            {/each}
+            {#if candidate.unmatchedCount}
+              <p>{candidate.unmatchedCount} 行未识别</p>
+              <ul>
+                {#each candidate.unmatchedSamples as line (line.line)}
+                  {@const prefix = guessIgnorePrefix(line.text)}
+                  <li>
+                    <code>L{line.line} {line.text}</code>
+                    {#if prefix}
+                      <Button size="sm" disabled={applyingFormat} onclick={() => applyCandidate(candidate, prefix)}>
+                        将「{prefix}」加入副本的忽略列表
+                      </Button>
+                    {/if}
+                  </li>
+                {/each}
+              </ul>
+              <Button size="sm" onclick={() => copyPresetToMyRules(candidate.rule, doc.rawText)}>在格式向导中编辑</Button>
+            {:else}
+              <Button size="sm" disabled={applyingFormat} onclick={() => applyCandidate(candidate)}>使用此格式</Button>
+            {/if}
+          </details>
+        {:else}
+          {#if detecting}
+            <p role="status">正在侦测文本标记…</p>
+          {:else if detected?.openMark || detected?.closeMark}
+            <p role="status">原文标记 {detected.openMark || '未检出'} · 译文标记 {detected.closeMark || '未检出'} · 配对 {detected.pairs} 组（置信度 {Math.round(detected.confidence * 100)}%）</p>
+          {:else}
+            <p role="status">未侦测到可用的双行标记。</p>
+          {/if}
+          <Button size="sm" onclick={() => openWizardWithRawSample(doc.rawText, { newRule: true })}>从样本新建规则</Button>
+        {/each}
+      </section>
+    {/if}
     {#if !doc}
       <p class="empty">打开脚本后，可在此查看原文件未经规则拆分的原始句子与未识别行。</p>
     {:else if viewMode === 'current'}
@@ -240,7 +327,7 @@
                 <Button size="sm" variant="ghost" onclick={() => openWizardWithRawSample(doc.rawText)}>
                   向导补标
                 </Button>
-                {#if doc.offlineRule?.name}
+                {#if doc.offlineRule?.name && !guidance}
                   <Button size="sm" variant="ghost" onclick={() => void ignoreUnmatchedLine(ln)}>
                     设为忽略前缀
                   </Button>
@@ -312,6 +399,20 @@
     text-align: center;
     color: var(--ink-dim);
     font-size: var(--fs-body);
+  }
+
+  .format-guidance {
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--border-soft);
+    margin-bottom: var(--sp-2);
+  }
+
+  .format-guidance summary {
+    cursor: pointer;
+  }
+
+  .preview-pair {
+    overflow-wrap: anywhere;
   }
 
   .current-wrap {

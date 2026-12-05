@@ -71,14 +71,14 @@ export function mapSelectionAfterEdits(start, end, edits = []) {
   return { start: s, end: Math.max(s, e) };
 }
 
-export function replaceTermsInLine(text, termsMap) {
+export function replaceTermsInLine(text, termsMap, profile) {
   const unchanged = { text, count: 0, applied: [] };
   const terms = Object.entries(termsMap ?? {})
     .filter(([src, dst]) => src.trim() && typeof dst === 'string' && dst.trim())
     .sort(([a], [b]) => b.length - a.length);
   if (!text || !terms.length) return unchanged;
 
-  const mask = maskProtectedTokens(text);
+  const mask = maskProtectedTokens(text, profile);
   const applied = new Map();
   const edits = [];
   let count = 0;

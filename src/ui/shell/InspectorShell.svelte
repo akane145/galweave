@@ -1,4 +1,5 @@
 <script>
+  import { shortcutHint } from '../../state/app-commands.js';
   import Segmented from '../primitives/Segmented.svelte';
   import Icon from '../primitives/Icon.svelte';
   import Button from '../primitives/Button.svelte';
@@ -8,13 +9,15 @@
   import ProofPanel from '../inspector/ProofPanel.svelte';
   import { workspace } from '../../state/workspace.svelte.js';
   import { insertTextIntoActiveRow } from '../../state/editor.svelte.js';
+  import { partitionWorkspaceTabs, workspaceTabModes } from '../../core/workspace-modes.js';
 
   const tabs = [
     { id: 'context', label: '语境' },
     { id: 'dict', label: '词典' },
     { id: 'glossary', label: '术语' },
     { id: 'proof', label: '校对' },
-  ];
+  ].map((tab) => ({ ...tab, modes: workspaceTabModes('inspector', tab.id) }));
+  const visibleTabs = $derived(partitionWorkspaceTabs(tabs, 'inspector', workspace.mode, workspace.inspectorTab));
 
   let dragging = false;
   let stopDragCleanup = null;
@@ -72,7 +75,8 @@
 
     <header class="head">
       <Segmented
-        options={tabs}
+        options={visibleTabs.primary}
+        overflow={visibleTabs.overflow}
         value={workspace.inspectorTab}
         ariaLabel="语境助手视图"
         onchange={(id) => (workspace.inspectorTab = id)}
@@ -82,7 +86,7 @@
         size="sm"
         iconOnly
         ariaLabel="收起语境助手"
-        title="收起 (Ctrl+\)"
+        title={shortcutHint('view.inspector', '收起')}
         onclick={() => (workspace.inspectorOpen = false)}
       >
         <Icon name="x" size={15} />

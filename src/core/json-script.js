@@ -172,20 +172,23 @@ export function parseJsonScript(rawText) {
   }
 
   if (!paras.length) return null;
+  const codecMeta = {
+    kind: 'json',
+    mode,
+    containerKey,
+    srcKey,
+    dstKey,
+    nameKey,
+    nameTargetKey,
+    indent,
+    eol,
+  };
   return {
     paras,
     nl: eol,
     trailingBlank: String(rawText || '').endsWith(eol),
-    jsonMeta: {
-      mode,
-      containerKey,
-      srcKey,
-      dstKey,
-      nameKey,
-      nameTargetKey,
-      indent,
-      eol,
-    },
+    codecMeta,
+    jsonMeta: codecMeta,
     writebackDisabled: mode === 'monolingual',
   };
 }

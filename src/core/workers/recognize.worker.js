@@ -4,10 +4,12 @@
 import { detect as recogDetect, canonicalize, restore, renderReport, analyzeWithParsers } from '../recognize.js';
 import { parseFile, setParseConf, buildExport } from '../parsers.js';
 import { canonicalizeProfile, enrichDetectionProfile, restoreProfile } from '../universal-parser.js';
+import { rankFormatCandidates } from '../format-presets.js';
 
 const parsers = { parseFile, setParseConf, buildExport };
 
 export function handleMessage(msg){
+  if (msg.type === 'rankFormats') return rankFormatCandidates(msg.text, msg.userRules);
   if (msg.type === 'detect'){
     const profile = recogDetect(msg.text, msg.file || '');
     return enrichDetectionProfile(msg.text, profile);
